@@ -10,6 +10,9 @@ on:
 engine:
   id: copilot
   model: gemini-4-hydrogen
+sandbox:
+  agent:
+    model-fallback: false
 permissions:
   contents: read
   pull-requests: read
