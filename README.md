@@ -45,6 +45,15 @@
 
 - `pnpm exec zenn new:article --title "..." --slug "..." --type tech`
 
+## 記事や本の読者レビュー
+
+Codexでこのリポジトリを開き、[読者レビューガイド](docs/reader-review.md)と原稿を指定します。
+
+> `docs/reader-review.md`の手順に従って、`articles/introduction_of_mise.md`を3人の独立したサブエージェントで試読してください。
+
+本を読む場合は、記事のパスを本のディレクトリに置き換えてください。
+一部の章だけを読む場合は章名も添えます。
+
 ## 一時実行したい場合
 
 `pnpm dlx` で `npx` 相当の動作が可能です。
