@@ -7,6 +7,7 @@ on:
       - 'articles/**/*.md'
       - 'books/**/*.md'
     max-stack: -1
+# Copilot inference uses the COPILOT_GITHUB_TOKEN repository secret.
 engine:
   id: copilot
   model: gemini-4-hydrogen
@@ -16,7 +17,6 @@ sandbox:
 permissions:
   contents: read
   pull-requests: read
-  copilot-requests: write
 max-daily-ai-credits: -1
 checkout: false
 tools:
