@@ -18,6 +18,8 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    outputs:
+      configured: ${{ steps.prepare.outputs.configured }}
     permissions:
       contents: read
       copilot-requests: write
@@ -76,6 +78,14 @@ jobs:
           if (![BASE_SHA, HEAD_SHA].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
             throw new Error('Invalid PR commit SHA.');
           }
+          const promptPath = '.github/japanese-prose-review.md';
+          const guidePath = 'docs/article-writing-style.md';
+          const configuredPaths = git(['ls-tree', '--name-only', BASE_SHA, '--', promptPath, guidePath]).split('\n');
+          const missingPath = [promptPath, guidePath].find(path => !configuredPaths.includes(path));
+          if (missingPath) {
+            writeFileSync(process.stdout.fd, '::notice::Skipping Japanese prose review because the base commit does not contain ' + missingPath + '.\n');
+            process.exit(0);
+          }
           const changes = git([
             'diff', ...diffOptions, '--raw', '--no-abbrev', '--find-renames', '--diff-filter=AMR', '-z',
             BASE_SHA + '...' + HEAD_SHA, '--', 'articles/', 'books/',
@@ -131,10 +141,10 @@ jobs:
           if (Buffer.byteLength(input) > maxInputBytes) throw new Error('Review input exceeds the 96 KiB limit.');
           writeFileSync(join(REVIEW_DIR, 'review-input.json'), input);
           if (files.length > 0) {
-            writeFileSync(join(REVIEW_DIR, 'review-prompt.md'), git(['show', BASE_SHA + ':.github/japanese-prose-review.md']));
-            writeFileSync(join(REVIEW_DIR, 'article-writing-style.md'), git(['show', BASE_SHA + ':docs/article-writing-style.md']));
+            writeFileSync(join(REVIEW_DIR, 'review-prompt.md'), git(['show', BASE_SHA + ':' + promptPath]));
+            writeFileSync(join(REVIEW_DIR, 'article-writing-style.md'), git(['show', BASE_SHA + ':' + guidePath]));
           }
-          appendFileSync(GITHUB_OUTPUT, 'needs_review=' + (files.length > 0) + '\n');
+          appendFileSync(GITHUB_OUTPUT, 'configured=true\nneeds_review=' + (files.length > 0) + '\n');
           JS
 
       - name: Install pinned Copilot CLI
@@ -176,6 +186,7 @@ jobs:
             }
 
       - name: Validate review output
+        if: steps.prepare.outputs.configured == 'true'
         working-directory: ${{ runner.temp }}/japanese-prose-review
         run: |
           node --input-type=module <<'JS'
@@ -250,6 +261,7 @@ jobs:
           JS
 
       - name: Upload validated review
+        if: steps.prepare.outputs.configured == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: japanese-prose-review
@@ -259,6 +271,7 @@ jobs:
 
   comment:
     needs: review
+    if: needs.review.outputs.configured == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
