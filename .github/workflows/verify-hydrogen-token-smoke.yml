@@ -1,11 +1,8 @@
 name: Test Gemini 4 Hydrogen with the Zenn Actions token
-
 on:
   push:
     branches: [codex/zenn-hydrogen-token-smoke]
-
 permissions: {}
-
 jobs:
   verify-model:
     runs-on: ubuntu-latest
@@ -13,19 +10,43 @@ jobs:
     permissions:
       copilot-requests: write
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: '24'
-      - name: Install Copilot CLI
-        run: npm install --global @github/copilot@1.0.118
-      - name: Call Gemini 4 Hydrogen
+          node-version: 24.13.0
+          package-manager-cache: false
+      - name: Install and reproduce with synthetic inputs
         env:
           GITHUB_TOKEN: ${{ github.token }}
         working-directory: ${{ runner.temp }}
         shell: bash
         run: |
-          copilot --no-auto-update --version
-          copilot --no-auto-update --no-ask-user --no-custom-instructions \
-            --disable-builtin-mcps --deny-tool='shell, write' \
-            --model=gemini-4-hydrogen \
-            -p 'Reply with exactly ZENN_CLI_HYDROGEN_OK. Use no tools.'
+          mkdir -p japanese-prose-review
+          cd japanese-prose-review
+          cat > review-input.json <<'FIXTURE'
+          {"files":[{"path":"articles/synthetic.md","change":"A","lines":[[1,true,"あなたが設定ファイルを保存した場合に限り、システムによって変更が次回の起動時に読み込まれます。"]]}]}
+          FIXTURE
+          printf '%s\n' '意味を保ったまま推敲する。' > article-writing-style.md
+          cat > review-prompt.md <<'FIXTURE'
+          PRで追加・修正された日本語本文を確認する。
+          @article-writing-style.md
+          @review-input.json
+          Respond only with a JSON object with keys status and findings. Use no tools.
+          FIXTURE
+          npm install --global --prefix "$PWD/cli" --no-audit --no-fund @github/copilot@1.0.118
+          unset COPILOT_GITHUB_TOKEN GH_TOKEN
+          export COPILOT_HOME="$PWD/copilot-home"
+          mkdir -p "$COPILOT_HOME"
+          probe_status=0
+          "$PWD/cli/bin/copilot" \
+            --model=gemini-4-hydrogen --silent --no-color --stream=off \
+            --available-tools=__none__ --deny-tool='shell,read,write' \
+            --disable-builtin-mcps --no-custom-instructions --no-ask-user --no-auto-update \
+            --sync-session=off --usage-output-file="$PWD/usage.json" \
+            -p "$(cat review-prompt.md)" > response.json 2> copilot-stderr.log || probe_status=$?
+          PROBE_STATUS="$probe_status" node --input-type=module <<'JS'
+          import { existsSync, readFileSync } from 'node:fs';
+          const scrub = value => value.replaceAll(process.env.GITHUB_TOKEN, '[masked]').replace(/gh[pousr]_[\w-]{20,}|github_pat_[\w-]{20,}/g, '[masked]').slice(0, 900);
+          const report = { status: process.env.PROBE_STATUS, stderr: scrub(readFileSync('copilot-stderr.log','utf8')), response: scrub(readFileSync('response.json','utf8')), usage: existsSync('usage.json') ? JSON.parse(readFileSync('usage.json','utf8')) : null };
+          console.log('Synthetic CLI diagnosis: ' + scrub(JSON.stringify(report)));
+          JS
+          exit "$probe_status"
