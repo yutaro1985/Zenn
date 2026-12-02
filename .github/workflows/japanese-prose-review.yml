@@ -55,24 +55,31 @@ jobs:
           const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
           const diffOptions = ['--no-ext-diff', '--no-textconv', '--no-color'];
           const japanese = /[々〆〇\u3041-\u309f\u30a1-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/u;
-          function git(...args) {
+          function git(args, input) {
             try {
               return decoder.decode(execFileSync('git', args, {
+                input,
                 maxBuffer: 2 * 1024 * 1024,
-                stdio: ['ignore', 'pipe', 'ignore'],
+                stdio: ['pipe', 'pipe', 'ignore'],
               }));
             } catch {
               throw new Error('Could not read UTF-8 review input from Git.');
             }
           }
 
+          function comparisonBlob(blob, text) {
+            // Git's whitespace comparison does not ignore full-width and other non-ASCII spaces.
+            const normalized = text.replace(/[\p{White_Space}--[\x00-\x7f]]/gv, ' ');
+            return normalized === text ? blob : git(['hash-object', '-w', '--stdin', '--no-filters'], normalized).trim();
+          }
+
           if (![BASE_SHA, HEAD_SHA].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
             throw new Error('Invalid PR commit SHA.');
           }
-          const changes = git(
+          const changes = git([
             'diff', ...diffOptions, '--raw', '--no-abbrev', '--find-renames', '--diff-filter=AMR', '-z',
             BASE_SHA + '...' + HEAD_SHA, '--', 'articles/', 'books/',
-          ).split('\0');
+          ]).split('\0');
           changes.pop();
           const files = [];
           let contextBytes = 0;
@@ -85,7 +92,7 @@ jobs:
               throw new Error('A changed Markdown file has an unsupported path.');
             }
             if (oldBlob === newBlob) continue;
-            const text = git('cat-file', 'blob', newBlob);
+            const text = git(['cat-file', 'blob', newBlob]);
             if (text.includes('\0')) throw new Error('A changed Markdown file is not plain text.');
             const lines = text.split(/\r?\n/);
             if (lines.at(-1) === '') lines.pop();
@@ -95,10 +102,11 @@ jobs:
                 if (japanese.test(line)) addedLines.add(index + 1);
               }
             } else {
-              const patch = git(
+              const previous = git(['cat-file', 'blob', oldBlob]);
+              const patch = git([
                 'diff', ...diffOptions, '--text', '--unified=0', '--diff-algorithm=myers',
-                '--no-indent-heuristic', oldBlob, newBlob,
-              );
+                '--no-indent-heuristic', '--ignore-all-space', comparisonBlob(oldBlob, previous), comparisonBlob(newBlob, text),
+              ]);
               for (const hunk of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
                 const start = Number(hunk[1]);
                 const count = Number(hunk[2] ?? 1);
@@ -123,8 +131,8 @@ jobs:
           if (Buffer.byteLength(input) > maxInputBytes) throw new Error('Review input exceeds the 96 KiB limit.');
           writeFileSync(join(REVIEW_DIR, 'review-input.json'), input);
           if (files.length > 0) {
-            writeFileSync(join(REVIEW_DIR, 'review-prompt.md'), git('show', BASE_SHA + ':.github/japanese-prose-review.md'));
-            writeFileSync(join(REVIEW_DIR, 'article-writing-style.md'), git('show', BASE_SHA + ':docs/article-writing-style.md'));
+            writeFileSync(join(REVIEW_DIR, 'review-prompt.md'), git(['show', BASE_SHA + ':.github/japanese-prose-review.md']));
+            writeFileSync(join(REVIEW_DIR, 'article-writing-style.md'), git(['show', BASE_SHA + ':docs/article-writing-style.md']));
           }
           appendFileSync(GITHUB_OUTPUT, 'needs_review=' + (files.length > 0) + '\n');
           JS
