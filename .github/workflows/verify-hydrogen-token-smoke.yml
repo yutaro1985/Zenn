@@ -1,0 +1,31 @@
+name: Test Gemini 4 Hydrogen with the Zenn Actions token
+
+on:
+  push:
+    branches: [codex/zenn-hydrogen-token-smoke]
+
+permissions: {}
+
+jobs:
+  verify-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      copilot-requests: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install Copilot CLI
+        run: npm install --global @github/copilot@1.0.118
+      - name: Call Gemini 4 Hydrogen
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          copilot --no-auto-update --version
+          copilot --no-auto-update --no-ask-user --no-custom-instructions \
+            --disable-builtin-mcps --deny-tool='shell, write' \
+            --model=gemini-4-hydrogen \
+            -p 'Reply with exactly ZENN_CLI_HYDROGEN_OK. Use no tools.'
