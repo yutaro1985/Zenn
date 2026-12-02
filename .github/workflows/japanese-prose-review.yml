@@ -1,0 +1,340 @@
+name: Japanese Prose Review
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - 'articles/**/*.md'
+      - 'books/**/*.md'
+
+permissions: {}
+
+concurrency:
+  group: japanese-prose-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      copilot-requests: write
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      REVIEW_MODEL: gemini-4-hydrogen
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24.13.0
+          package-manager-cache: false
+
+      - name: Read the PR diff and base review rules
+        id: prepare
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/japanese-prose-review
+        run: |
+          mkdir -p "$REVIEW_DIR"
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const { BASE_SHA, HEAD_SHA, REVIEW_DIR, GITHUB_OUTPUT } = process.env;
+          const maxInputBytes = 96 * 1024;
+          const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+          const diffOptions = ['--no-ext-diff', '--no-textconv', '--no-color'];
+          const japanese = /[々〆〇\u3041-\u309f\u30a1-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/u;
+          function git(...args) {
+            try {
+              return decoder.decode(execFileSync('git', args, {
+                maxBuffer: 2 * 1024 * 1024,
+                stdio: ['ignore', 'pipe', 'ignore'],
+              }));
+            } catch {
+              throw new Error('Could not read UTF-8 review input from Git.');
+            }
+          }
+
+          if (![BASE_SHA, HEAD_SHA].every(sha => /^[a-f0-9]{40}$/.test(sha))) {
+            throw new Error('Invalid PR commit SHA.');
+          }
+          const changes = git(
+            'diff', ...diffOptions, '--raw', '--no-abbrev', '--find-renames', '--diff-filter=AMR', '-z',
+            BASE_SHA + '...' + HEAD_SHA, '--', 'articles/', 'books/',
+          ).split('\0');
+          changes.pop();
+          const files = [];
+          let contextBytes = 0;
+          for (let index = 0; index < changes.length;) {
+            const [, newMode, oldBlob, newBlob, status] = changes[index++].split(' ');
+            const sourcePath = changes[index++];
+            const path = status.startsWith('R') ? changes[index++] : sourcePath;
+            if (!path.endsWith('.md') || !/^100(644|755)$/.test(newMode)) continue;
+            if (!/^(articles|books)\/.+\.md$/u.test(path) || /[\p{Cc}\p{Cf}]/u.test(path) || path.length > 512) {
+              throw new Error('A changed Markdown file has an unsupported path.');
+            }
+            if (oldBlob === newBlob) continue;
+            const text = git('cat-file', 'blob', newBlob);
+            if (text.includes('\0')) throw new Error('A changed Markdown file is not plain text.');
+            const lines = text.split(/\r?\n/);
+            if (lines.at(-1) === '') lines.pop();
+            const addedLines = new Set();
+            if (status === 'A') {
+              for (const [index, line] of lines.entries()) {
+                if (japanese.test(line)) addedLines.add(index + 1);
+              }
+            } else {
+              const patch = git(
+                'diff', ...diffOptions, '--text', '--unified=0', '--diff-algorithm=myers',
+                '--no-indent-heuristic', oldBlob, newBlob,
+              );
+              for (const hunk of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+                const start = Number(hunk[1]);
+                const count = Number(hunk[2] ?? 1);
+                for (let line = start; line < start + count; line++) {
+                  if (japanese.test(lines[line - 1] ?? '')) addedLines.add(line);
+                }
+              }
+            }
+            if (addedLines.size === 0) continue;
+            const file = {
+              path,
+              change: status[0],
+              lines: lines.map((text, index) => [index + 1, addedLines.has(index + 1), text]),
+            };
+            contextBytes += Buffer.byteLength(JSON.stringify(file));
+            if (contextBytes > maxInputBytes) throw new Error('Review input exceeds the 96 KiB limit.');
+            files.push(file);
+          }
+
+          // Keep file mentions in the manuscript as literal JSON data.
+          const input = JSON.stringify({ files }).replaceAll('@', '\\u0040');
+          if (Buffer.byteLength(input) > maxInputBytes) throw new Error('Review input exceeds the 96 KiB limit.');
+          writeFileSync(join(REVIEW_DIR, 'review-input.json'), input);
+          if (files.length > 0) {
+            writeFileSync(join(REVIEW_DIR, 'review-prompt.md'), git('show', BASE_SHA + ':.github/japanese-prose-review.md'));
+            writeFileSync(join(REVIEW_DIR, 'article-writing-style.md'), git('show', BASE_SHA + ':docs/article-writing-style.md'));
+          }
+          appendFileSync(GITHUB_OUTPUT, 'needs_review=' + (files.length > 0) + '\n');
+          JS
+
+      - name: Install pinned Copilot CLI
+        if: steps.prepare.outputs.needs_review == 'true'
+        working-directory: ${{ runner.temp }}/japanese-prose-review
+        run: npm install --global --prefix "$PWD/cli" --no-audit --no-fund @github/copilot@1.0.118
+
+      - name: Review Japanese prose
+        if: steps.prepare.outputs.needs_review == 'true'
+        working-directory: ${{ runner.temp }}/japanese-prose-review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          unset COPILOT_GITHUB_TOKEN GH_TOKEN
+          export COPILOT_HOME="$PWD/copilot-home"
+          mkdir -p "$COPILOT_HOME"
+          # Use a non-matching tool name so an empty allowlist cannot enable defaults.
+          if ! "$PWD/cli/bin/copilot" \
+            --model="$REVIEW_MODEL" --silent --no-color --stream=off \
+            --available-tools=__none__ --deny-tool='shell,read,write' \
+            --disable-builtin-mcps --no-custom-instructions --no-ask-user --no-auto-update \
+            --sync-session=off --usage-output-file="$PWD/usage.json" \
+            -p "$(cat review-prompt.md)" \
+            > response.json 2> copilot-stderr.log; then
+            echo 'Copilot CLI failed to return a review.' >&2
+            exit 1
+          fi
+
+      - name: Validate review output
+        working-directory: ${{ runner.temp }}/japanese-prose-review
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, statSync, writeFileSync } from 'node:fs';
+
+          const { files } = JSON.parse(readFileSync('review-input.json', 'utf8'));
+          const requestedModel = process.env.REVIEW_MODEL;
+          const invalid = () => { throw new Error('Copilot returned an invalid review.'); };
+          let result = { status: 'no_japanese_prose', findings: [] };
+          let observedModel = null;
+          if (files.length > 0) {
+            let usage;
+            try {
+              usage = JSON.parse(readFileSync('usage.json', 'utf8'));
+            } catch {
+              throw new Error('Copilot did not report usage.');
+            }
+            const metrics = usage?.agentMetrics?.main?.modelMetrics ?? usage?.modelMetrics;
+            const modelIds = Object.keys(metrics ?? {});
+            const { inputTokens, outputTokens } = metrics?.[requestedModel]?.usage ?? {};
+            if (modelIds.length !== 1 || modelIds[0] !== requestedModel ||
+                !Number.isSafeInteger(inputTokens) || !Number.isSafeInteger(outputTokens) || outputTokens <= 0) {
+              const safeIds = modelIds.filter(id => /^[a-z0-9][a-z0-9.-]{0,79}$/.test(id));
+              console.log('Models in Copilot usage: ' + (safeIds.join(', ') || 'none'));
+              throw new Error('Copilot usage did not confirm the requested review model.');
+            }
+            observedModel = modelIds[0];
+            console.log('Copilot usage: ' + JSON.stringify({ model: observedModel, inputTokens, outputTokens }));
+
+            if (statSync('response.json').size > 24 * 1024) invalid();
+            try {
+              const output = readFileSync('response.json', 'utf8').trim();
+              const fence = /^```(?:json)?\r?\n([\s\S]+)\r?\n```$/i.exec(output);
+              result = JSON.parse(fence?.[1] ?? output);
+            } catch {
+              invalid();
+            }
+          }
+          if (!result || !['reviewed', 'no_japanese_prose'].includes(result.status) ||
+              !Array.isArray(result.findings) || result.findings.length > 6 ||
+              (result.status === 'no_japanese_prose' && result.findings.length > 0)) invalid();
+
+          const isText = (value, limit) =>
+            typeof value === 'string' && value.length <= limit && value.trim().length > 0 &&
+            value.isWellFormed() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+          const locations = new Set();
+          const findings = result.findings.map(finding => {
+            if (!finding || typeof finding !== 'object') invalid();
+            const { path, line, original, reason, suggestion } = finding;
+            const file = files.find(file => file.path === path);
+            if (!file || !Number.isSafeInteger(line)) invalid();
+            const [, candidate, text] = file.lines[line - 1] ?? [];
+            if (!candidate || !isText(original, 480) || !text.includes(original) ||
+                !isText(reason, 400) || (suggestion !== null && !isText(suggestion, 480))) invalid();
+            const location = path + ':' + line;
+            if (locations.has(location)) invalid();
+            locations.add(location);
+            return { path, line, original, reason, suggestion };
+          });
+
+          writeFileSync('report.json', JSON.stringify({
+            head: process.env.HEAD_SHA,
+            requestedModel,
+            observedModel,
+            allowedPaths: files.map(file => file.path),
+            status: result.status,
+            findings,
+          }));
+          JS
+
+      - name: Upload validated review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: japanese-prose-review
+          path: ${{ runner.temp }}/japanese-prose-review/report.json
+          if-no-files-found: error
+          retention-days: 1
+
+  comment:
+    needs: review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Download validated review
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: japanese-prose-review
+          path: ${{ runner.temp }}/japanese-prose-review
+
+      - name: Create or update the PR comment
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_DIR: ${{ runner.temp }}/japanese-prose-review
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const { GITHUB_TOKEN, GITHUB_API_URL, GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA, REVIEW_DIR } = process.env;
+          let review;
+          try {
+            review = JSON.parse(readFileSync(join(REVIEW_DIR, 'report.json'), 'utf8'));
+          } catch {
+            throw new Error('The review report could not be read.');
+          }
+          if (review.head !== HEAD_SHA || !/^[a-f0-9]{40}$/.test(HEAD_SHA) ||
+              review.requestedModel !== 'gemini-4-hydrogen' || !/^[1-9]\d*$/.test(PR_NUMBER) ||
+              (review.observedModel !== null && review.observedModel !== review.requestedModel) ||
+              review.findings.some(finding => !review.allowedPaths.includes(finding.path))) {
+            throw new Error('The review report does not match this PR event.');
+          }
+
+          // Code spans keep model and manuscript text literal in the public comment.
+          function literal(value) {
+            const text = value
+              .replace(/\b(?:https?:\/\/|www\.)[^\s<>()\[\]`]+/gi, '[リンク省略]')
+              .replace(/@[a-z\d_-]+(?:\/[a-z\d_-]+)?/gi, '[メンション省略]');
+            const delimiter = '`'.repeat(1 + Math.max(0, ...Array.from(text.matchAll(/`+/g), match => match[0].length)));
+            return delimiter + ' ' + text + ' ' + delimiter;
+          }
+
+          const marker = '<!-- zenn-japanese-prose-review -->';
+          const lines = [
+            marker,
+            '## 日本語本文レビュー',
+            '',
+            '対象コミット `' + HEAD_SHA + '`  ',
+            'モデル `' + (review.observedModel ?? review.requestedModel) + '`' + (review.observedModel ? '' : '（呼び出しなし）'),
+            '',
+          ];
+          if (review.status === 'no_japanese_prose') {
+            lines.push('追加・修正された日本語本文はありませんでした。');
+          } else if (review.findings.length === 0) {
+            lines.push('追加・修正された日本語本文に指摘はありませんでした。');
+          }
+          for (const { path, line, original, reason, suggestion } of review.findings) {
+            lines.push('- ' + literal(path + ':' + line));
+            lines.push('  - 原文 ' + literal(original));
+            lines.push('  - ' + (suggestion === null ? '筆者への確認' : '理由') + ' ' + literal(reason));
+            if (suggestion !== null) lines.push('  - 修正案 ' + literal(suggestion));
+          }
+          const body = lines.join('\n');
+
+          async function api(path, method = 'GET', data) {
+            const response = await fetch(GITHUB_API_URL + '/repos/' + GITHUB_REPOSITORY + path, {
+              method,
+              redirect: 'error',
+              headers: {
+                Accept: 'application/vnd.github+json',
+                Authorization: 'Bearer ' + GITHUB_TOKEN,
+                'Content-Type': 'application/json',
+              },
+              body: data ? JSON.stringify(data) : undefined,
+            });
+            if (!response.ok) throw new Error('GitHub API request failed with HTTP ' + response.status + '.');
+            return response.json();
+          }
+
+          let existing;
+          for (let page = 1; ; page++) {
+            const comments = await api('/issues/' + PR_NUMBER + '/comments?per_page=100&page=' + page);
+            for (const comment of comments) {
+              if (comment.user?.login === 'github-actions[bot]' && comment.body?.startsWith(marker + '\n')) {
+                existing = comment;
+              }
+            }
+            if (comments.length < 100) break;
+          }
+
+          const pr = await api('/pulls/' + PR_NUMBER);
+          if (pr.state !== 'open' || pr.head.sha !== HEAD_SHA || pr.head.repo?.full_name !== GITHUB_REPOSITORY) {
+            console.log('The PR was closed or changed before posting.');
+          } else if (existing) {
+            if (existing.body !== body) await api('/issues/comments/' + existing.id, 'PATCH', { body });
+          } else {
+            await api('/issues/' + PR_NUMBER + '/comments', 'POST', { body });
+          }
+          JS
