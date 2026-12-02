@@ -143,17 +143,29 @@ jobs:
           unset COPILOT_GITHUB_TOKEN GH_TOKEN
           export COPILOT_HOME="$PWD/copilot-home"
           mkdir -p "$COPILOT_HOME"
+          review_prompt="$(
+            cat review-prompt.md
+            printf '\n\n## 文体ガイド\n\n'
+            cat article-writing-style.md
+            printf '\n\n## レビュー資料\n\n'
+            cat review-input.json
+          )"
+          if [ "$(printf '%s' "$review_prompt" | wc -c)" -gt 120000 ]; then
+            echo 'Review prompt exceeds the CLI argument limit.' >&2
+            exit 1
+          fi
           # Use a non-matching tool name so an empty allowlist cannot enable defaults.
-          if ! "$PWD/cli/bin/copilot" \
+          "$PWD/cli/bin/copilot" \
             --model="$REVIEW_MODEL" --silent --no-color --stream=off \
             --available-tools=__none__ --deny-tool='shell,read,write' \
             --disable-builtin-mcps --no-custom-instructions --no-ask-user --no-auto-update \
             --sync-session=off --usage-output-file="$PWD/usage.json" \
-            -p "$(cat review-prompt.md)" \
-            > response.json 2> copilot-stderr.log; then
-            echo 'Copilot CLI failed to return a review.' >&2
-            exit 1
-          fi
+            -p "$review_prompt" \
+            > response.json 2> copilot-stderr.log || {
+              status=$?
+              echo "Copilot CLI exited with status $status." >&2
+              exit "$status"
+            }
 
       - name: Validate review output
         working-directory: ${{ runner.temp }}/japanese-prose-review
@@ -173,7 +185,7 @@ jobs:
             } catch {
               throw new Error('Copilot did not report usage.');
             }
-            const metrics = usage?.agentMetrics?.main?.modelMetrics ?? usage?.modelMetrics;
+            const metrics = usage?.modelMetrics;
             const modelIds = Object.keys(metrics ?? {});
             const { inputTokens, outputTokens } = metrics?.[requestedModel]?.usage ?? {};
             if (modelIds.length !== 1 || modelIds[0] !== requestedModel ||
