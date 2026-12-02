@@ -156,12 +156,12 @@ jobs:
           fi
           # Use a non-matching tool name so an empty allowlist cannot enable defaults.
           "$PWD/cli/bin/copilot" \
-            --model="$REVIEW_MODEL" --silent --no-color --stream=off \
+            --model="$REVIEW_MODEL" --output-format=json --no-color --stream=off \
             --available-tools=__none__ --deny-tool='shell,read,write' \
             --disable-builtin-mcps --no-custom-instructions --no-ask-user --no-auto-update \
             --sync-session=off --usage-output-file="$PWD/usage.json" \
             -p "$review_prompt" \
-            > response.json 2> copilot-stderr.log || {
+            > response.jsonl 2> copilot-stderr.log || {
               status=$?
               echo "Copilot CLI exited with status $status." >&2
               exit "$status"
@@ -197,9 +197,12 @@ jobs:
             observedModel = modelIds[0];
             console.log('Copilot usage: ' + JSON.stringify({ model: observedModel, inputTokens, outputTokens }));
 
-            if (statSync('response.json').size > 24 * 1024) invalid();
+            if (statSync('response.jsonl').size > 2 * 1024 * 1024) invalid();
             try {
-              const output = readFileSync('response.json', 'utf8').trim();
+              const events = readFileSync('response.jsonl', 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+              const message = events.findLast(event => event.type === 'assistant.message');
+              const output = message?.data?.content?.trim();
+              if (message?.data?.model !== observedModel || !output || Buffer.byteLength(output) > 32 * 1024) invalid();
               const fence = /^```(?:json)?\r?\n([\s\S]+)\r?\n```$/i.exec(output);
               result = JSON.parse(fence?.[1] ?? output);
             } catch {
