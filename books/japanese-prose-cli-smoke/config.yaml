@@ -1,0 +1,7 @@
+title: "日本語レビューの動作確認"
+summary: "GitHub Actions の動作確認用です。"
+topics: ["github"]
+published: false
+price: 0
+chapters:
+  - retry
