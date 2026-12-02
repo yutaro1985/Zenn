@@ -38,7 +38,7 @@ jobs:
           mkdir -p "$COPILOT_HOME"
           probe_status=0
           "$PWD/cli/bin/copilot" \
-            --model=gemini-4-hydrogen --silent --no-color --stream=off \
+            --model=gemini-4-hydrogen --output-format=json --no-color --stream=off \
             --available-tools=__none__ --deny-tool='shell,read,write' \
             --disable-builtin-mcps --no-custom-instructions --no-ask-user --no-auto-update \
             --sync-session=off --usage-output-file="$PWD/usage.json" \
@@ -46,7 +46,10 @@ jobs:
           PROBE_STATUS="$probe_status" node --input-type=module <<'JS'
           import { existsSync, readFileSync } from 'node:fs';
           const scrub = value => value.replaceAll(process.env.GITHUB_TOKEN, '[masked]').replace(/gh[pousr]_[\w-]{20,}|github_pat_[\w-]{20,}/g, '[masked]').slice(0, 900);
-          const report = { status: process.env.PROBE_STATUS, stderr: scrub(readFileSync('copilot-stderr.log','utf8')), response: scrub(readFileSync('response.json','utf8')), usage: existsSync('usage.json') ? JSON.parse(readFileSync('usage.json','utf8')) : null };
+          const raw = readFileSync('response.json','utf8').trim();
+          const events = raw ? raw.split('\n').map(line => JSON.parse(line)) : [];
+          const last = events.findLast(event => event.type === 'assistant.message');
+          const report = {status: process.env.PROBE_STATUS, stderr: scrub(readFileSync('copilot-stderr.log','utf8')), types: [...new Set(events.map(event => event.type))], data: last?.data, models: existsSync('usage.json') ? Object.keys(JSON.parse(readFileSync('usage.json','utf8')).modelMetrics ?? {}) : []};
           console.log('Synthetic CLI diagnosis: ' + scrub(JSON.stringify(report)));
           JS
           exit "$probe_status"
