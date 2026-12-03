@@ -83,6 +83,11 @@ impl Repo {
         fs::write(temp.join("pages.json"), groups.to_string()).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_reader-review"));
         self.configure(&mut command);
+        command.env_remove("READER_DEADLINE");
+        if scenario == "short_budget" {
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            command.env("READER_DEADLINE", (now + 60).to_string());
+        }
         if matches!(scenario, "timeout" | "oversize") {
             command.env("READER_TIMEOUT_SECONDS", "1");
         }
@@ -209,6 +214,16 @@ fn prepares_only_changed_published_manuscripts_in_reading_order() {
 }
 
 #[test]
+fn includes_only_type_changes_to_regular_manuscripts() {
+    let (repo, _, base) = manuscripts();
+    let link = "articles/symlink.md";
+    let article = repo.0.path().join(ARTICLE);
+    fs::rename(&article, repo.0.path().join(link)).unwrap();
+    symlink("../README.md", article).unwrap();
+    assert_eq!(paths(&repo.prepare(&base, &repo.commit())), [vec![link]]);
+}
+
+#[test]
 fn invalid_paths_do_not_dump_the_git_file_list() {
     let (repo, base, head) = manuscripts();
     let blob = repo.git(&["rev-parse", &format!("{head}:{ARTICLE}")]);
@@ -247,6 +262,7 @@ fn rejects_invalid_book_configs_before_reading() {
         "chapters: [1]",
         "chapters: [true]",
         "chapters: [null]",
+        "chapters: [!!binary \"c3RhcnQ=\"]",
     ] {
         repo.write("books/demo/config.yaml", config);
         let output = repo
@@ -277,12 +293,17 @@ fn requires_a_book_config_and_distinguishes_quoted_chapter_names() {
     );
     assert!(missing.stdout.is_empty());
 
-    repo.write("books/demo/config.yml", "chapters: ['1', on]\n");
+    repo.write("books/demo/config.yml", "chapters: ['1', on, !!str 2]\n");
     repo.write("books/demo/1.md", "数字の章名");
     repo.write("books/demo/on.md", "文字列の章名");
+    repo.write("books/demo/2.md", "文字列を明示した章名");
     assert_eq!(
         paths(&repo.prepare(&base, &repo.commit())),
-        [vec!["books/demo/1.md", "books/demo/on.md"]]
+        [vec![
+            "books/demo/1.md",
+            "books/demo/on.md",
+            "books/demo/2.md"
+        ]]
     );
 }
 
@@ -335,6 +356,46 @@ fn only_the_same_readers_history_reaches_the_next_chapter() {
         assert!(cell.contains("疑問") && !cell.contains("解決"));
     }
     assert_eq!(result.comment, result.report);
+}
+
+#[test]
+fn insufficient_time_leaves_both_articles_and_chapters_unread() {
+    let (repo, base, head) = manuscripts();
+    let result = repo.review(&repo.prepare(&base, &head), "short_budget");
+    assert_eq!(result.calls.len(), 0);
+    assert_eq!(result.completion, "complete=false\n");
+    for path in [ARTICLE, START, DETAIL] {
+        assert!(
+            result
+                .comment
+                .contains(&format!("未試読（残り時間不足）　` {path} `"))
+        );
+    }
+    assert_eq!(result.report, result.comment);
+}
+
+#[test]
+fn a_shortened_list_counts_unread_pages_within_the_comment_limit() {
+    let (repo, base, head) = manuscripts();
+    let groups = repo.prepare(&base, &head);
+    let mut chapters = vec![groups[1][0].clone(); 1200];
+    for (i, page) in chapters.iter_mut().enumerate() {
+        page["path"] = json!(format!("books/demo/chapter-{i}.md"));
+    }
+    let result = repo.review(&json!([chapters]), "short_budget");
+    assert!(result.calls.is_empty());
+    assert_eq!(
+        result.report.matches("未試読（残り時間不足）").count(),
+        1200
+    );
+    let shown = result.comment.matches("未試読（残り時間不足）").count();
+    assert!((1..1200).contains(&shown));
+    assert!(
+        result
+            .comment
+            .contains(&format!("未取得・未試読{}件", 1200 - shown))
+    );
+    assert!(result.comment.len() <= 60_000 && result.comment.contains("actions/runs/42"));
 }
 
 #[test]
@@ -400,6 +461,12 @@ fn a_shortened_comment_still_identifies_the_failed_reader_and_unread_chapter() {
     assert_eq!(result.completion, "complete=false\n");
     assert!(result.report.len() > 60_000);
     assert!(result.comment.len() <= 60_000 && result.comment.contains("actions/runs/42"));
+    let omitted = result.report.matches("### ").count() - result.comment.matches("### ").count();
+    assert!(
+        result
+            .comment
+            .contains(&format!("試読結果{omitted}件を省略"))
+    );
     let header = result.comment.split("\n### ").next().unwrap();
     for expected in [
         "未取得",
@@ -439,7 +506,8 @@ fn rejects_unknown_resolutions_and_keeps_markup_literal_within_output_limits() {
     let repo = Repo::new();
     repo.write("README.md", "base");
     let base = repo.commit();
-    let markup = "# 章\n```shell\n# comment\n```\n## 次\n`a` | @someone <img>\n最後の行\n";
+    let markup =
+        "# 章\n```shell\n# comment\n```\n```例```\n## 次\n`a` | @someone <img>\n最後の行\n";
     for number in 0..6 {
         repo.write(&format!("articles/markup-{number}.md"), markup);
     }
@@ -464,7 +532,7 @@ fn rejects_unknown_resolutions_and_keeps_markup_literal_within_output_limits() {
         result
             .report
             .lines()
-            .any(|line| line.starts_with("| ` 次 `・6行目 | 未取得 | 理解"))
+            .any(|line| line.starts_with("| ` 次 `・7行目 | 未取得 | 理解"))
     );
     let protected = result
         .report
@@ -493,6 +561,15 @@ fn inference_uses_the_configured_model_in_isolation_and_rejects_invalid_events()
     assert!(result.report.contains("| ジュニア | 未取得 |"));
     assert!(result.report.contains("| 専門外の実務経験者 | 未取得 |"));
     assert!(result.report.contains("| この領域のシニア | ` 読めた ` |"));
+}
+
+#[test]
+fn accepts_a_missing_model_only_with_valid_content() {
+    let (repo, base, head) = manuscripts();
+    let groups = repo.prepare(&base, &head);
+    let result = repo.review(&json!([groups[0]]), "missing_model");
+    assert_eq!(result.completion, "complete=true\n");
+    assert_eq!(result.report.matches("` 読めた `").count(), 3);
 }
 
 #[test]
@@ -621,7 +698,7 @@ jq -cn --arg role "$role" --argjson page "$page" --arg scenario "$SCENARIO" '
     answer("要点"; [note("解決"; 3; "# comment"; "分かった") + {resolves: "別の読者:1"}])
   elif $scenario == "markup" then
     answer("要" * 500; [
-      $page["行"][] | select(.[0] == 3 or .[0] == 6 or .[0] == 7) |
+      $page["行"][] | select(.[0] == 3 or .[0] == 7 or .[0] == 8) |
       note("理解"; .[0]; .[1]; "反" * 500)
     ])
   else
@@ -630,7 +707,7 @@ jq -cn --arg role "$role" --argjson page "$page" --arg scenario "$SCENARIO" '
   {type: "assistant.message", data: {
     model: (if $scenario == "invalid_events" and $role == "専門外の実務経験者" then "other-model" else "test-model" end),
     content: (if $scenario == "invalid_events" and $role == "ジュニア" then null else ($answer | tojson) end)
-  }}
+  }} | if $scenario == "missing_model" or $scenario == "invalid_quote" then del(.data.model) else . end
 '
 "##;
 
