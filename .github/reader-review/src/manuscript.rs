@@ -1,5 +1,6 @@
 use crate::{INPUT_LIMIT, Result};
 use serde::{Deserialize, Serialize};
+use serde_saphyr::Tagged;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::process::Command;
 
@@ -48,7 +49,7 @@ pub fn read_blob(oid: &str) -> Result<Option<String>> {
 
 #[derive(Deserialize)]
 struct Contents {
-    chapters: Option<Vec<String>>,
+    chapters: Option<Vec<Tagged<String>>>,
 }
 
 fn chapter_order(book: &str, files: &BTreeMap<&str, &str>) -> Result<Vec<String>> {
@@ -68,11 +69,16 @@ fn chapter_order(book: &str, files: &BTreeMap<&str, &str>) -> Result<Vec<String>
         .map_err(|_| "Invalid book configuration")?;
     if let Some(chapters) = config.chapters.filter(|c| !c.is_empty()) {
         let mut seen = HashSet::new();
-        return Ok(chapters
-            .iter()
-            .filter(|slug| seen.insert(*slug))
-            .map(|slug| format!("{prefix}{slug}.md"))
-            .collect());
+        let mut ordered = Vec::new();
+        for Tagged(slug, tag) in &chapters {
+            if !matches!(tag.as_deref(), None | Some("tag:yaml.org,2002:str")) {
+                return Err("Invalid book configuration".into());
+            }
+            if seen.insert(slug) {
+                ordered.push(format!("{prefix}{slug}.md"));
+            }
+        }
+        return Ok(ordered);
     }
 
     let mut numbered = Vec::new();
@@ -123,7 +129,7 @@ pub fn select(base: &str, head: &str) -> Result<Vec<Vec<Page>>> {
         "--no-ext-diff",
         "--no-renames",
         "--name-only",
-        "--diff-filter=AM",
+        "--diff-filter=AMT",
         "-z",
         &format!("{base}...{head}"),
         "--",
