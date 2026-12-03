@@ -8,7 +8,7 @@ permissions: {}
 
 concurrency:
   group: reader-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
 
 jobs:
   review:
@@ -27,6 +27,11 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       READER_REVIEW_MODEL: ${{ vars.READER_REVIEW_MODEL || 'gemini-4-hydrogen' }}
     steps:
+      - name: Reserve the last three minutes for saving the review
+        run: |
+          now=$(date +%s)
+          echo "READER_DEADLINE=$((now + 27 * 60))" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.base.sha }}

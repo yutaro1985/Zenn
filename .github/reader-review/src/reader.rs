@@ -11,6 +11,7 @@ use std::{
     io::Read,
     process::{Command, Stdio},
     thread,
+    time::UNIX_EPOCH,
 };
 
 struct Profile<'a> {
@@ -147,6 +148,9 @@ impl Memory {
     }
 }
 
+const MAX_TIMEOUT_SECONDS: u64 = 120;
+const KILL_GRACE_SECONDS: u64 = 5;
+
 fn infer(prompt: &str) -> ReaderResult<Response> {
     if prompt.len() > INPUT_LIMIT {
         return Err("input exceeds the size limit");
@@ -157,10 +161,10 @@ fn infer(prompt: &str) -> ReaderResult<Response> {
     let timeout = env::var("READER_TIMEOUT_SECONDS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
-        .filter(|seconds| (1..=120).contains(seconds))
-        .unwrap_or(120);
+        .filter(|seconds| (1..=MAX_TIMEOUT_SECONDS).contains(seconds))
+        .unwrap_or(MAX_TIMEOUT_SECONDS);
     let mut child = Command::new("timeout")
-        .args(["-k", "5", &timeout.to_string()])
+        .args(["-k", &KILL_GRACE_SECONDS.to_string(), &timeout.to_string()])
         .arg(cli)
         .current_dir(dir.path())
         .env("COPILOT_HOME", dir.path())
@@ -216,8 +220,10 @@ fn infer(prompt: &str) -> ReaderResult<Response> {
     }
     let message = message.ok_or("Missing assistant message")?;
     let data = &message["data"];
-    if data["model"].as_str() != Some(&model) {
-        return Err("unexpected model");
+    match data.get("model") {
+        None => eprintln!("::warning::The CLI did not report the model. The model is unverified."),
+        Some(actual) if actual.as_str() != Some(&model) => return Err("unexpected model"),
+        Some(_) => {}
     }
     let content = data["content"].as_str().ok_or("Missing content")?.trim();
     let content = match content.split_once('\n') {
@@ -251,12 +257,24 @@ fn read_page(
 
 pub fn review(groups: Vec<Vec<Page>>, guide: &str) -> Result<report::Report> {
     let (profiles, common) = profiles(guide)?;
+    let start_cutoff = env::var("READER_DEADLINE")
+        .ok()
+        .map(|s| s.parse::<u64>())
+        .transpose()?
+        .map(|end| end.saturating_sub(MAX_TIMEOUT_SECONDS + KILL_GRACE_SECONDS));
     let names: Vec<_> = profiles.iter().map(|p| p.name).collect();
     let mut report = report::Report::default();
+    let mut out_of_time = false;
     for pages in groups {
         let mut memories: Vec<Memory> = profiles.iter().map(|_| Memory::default()).collect();
         let mut reviewed = Vec::new();
         for page in &pages {
+            if let Some(cutoff) = start_cutoff
+                && (out_of_time || UNIX_EPOCH.elapsed()?.as_secs() >= cutoff)
+            {
+                out_of_time = true;
+                break;
+            }
             let text = manuscript::read_blob(&page.blob)?;
             let lines: Vec<_> = text.as_deref().unwrap_or_default().lines().collect();
             let responses = if text.is_some() {
@@ -293,7 +311,7 @@ pub fn review(groups: Vec<Vec<Page>>, guide: &str) -> Result<report::Report> {
                 break;
             }
         }
-        report.add_group(&names, &reviewed, &pages[reviewed.len()..]);
+        report.add_group(&names, &reviewed, &pages[reviewed.len()..], out_of_time);
     }
     Ok(report)
 }

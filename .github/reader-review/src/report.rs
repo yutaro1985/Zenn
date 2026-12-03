@@ -51,7 +51,10 @@ fn headings<'a>(lines: &[&'a str]) -> Vec<Option<&'a str>> {
                     if marker == Some(ch) && width >= min && body[width..].trim().is_empty() {
                         fence = None;
                     }
-                } else if matches!(marker, Some(b'`' | b'~')) && width >= 3 {
+                } else if width >= 3
+                    && (marker == Some(b'~')
+                        || (marker == Some(b'`') && !body[width..].contains('`')))
+                {
                     fence = marker.map(|ch| (ch, width));
                 } else if let Some(capture) = HEADING.captures(body) {
                     let heading = capture.get(1).unwrap().as_str();
@@ -158,7 +161,13 @@ impl Report {
         self.gaps.is_empty()
     }
 
-    pub fn add_group(&mut self, names: &[&str], pages: &[ReviewedPage], unread: &[Page]) {
+    pub fn add_group(
+        &mut self,
+        names: &[&str],
+        pages: &[ReviewedPage],
+        unread: &[Page],
+        out_of_time: bool,
+    ) {
         let mut answers = HashMap::new();
         for page in pages {
             for (reader, response) in page.responses.iter().enumerate() {
@@ -183,9 +192,13 @@ impl Report {
                 }
             }
         }
+        let reason = if out_of_time {
+            "未試読（残り時間不足）"
+        } else {
+            "未試読の後続章"
+        };
         for page in unread {
-            self.gaps
-                .push(format!("未試読の後続章　{}", literal(&page.path)));
+            self.gaps.push(format!("{reason}　{}", literal(&page.path)));
         }
         self.sections
             .extend(pages.iter().map(|p| p.render(names, &answers)));
@@ -195,7 +208,7 @@ impl Report {
         let mut header =
             format!("<!-- zenn-reader-review -->\n## 3人の読者による試読\n\n対象コミット `{head}`");
         if !self.complete() {
-            header.push_str("\n\n**一部の回答を取得できませんでした。**");
+            header.push_str("\n\n**試読が完了しませんでした。**");
         }
         let sections = self.gaps.iter().chain(&self.sections);
         let mut body = std::iter::once(&header)
@@ -213,18 +226,24 @@ impl Report {
                 env::var("GITHUB_REPOSITORY")?,
                 env::var("GITHUB_RUN_ID")?
             );
-            let suffix = format!(
-                "\n\n[試読結果の全文はActionsの reader-review レポートで確認できます]({run})。"
-            );
+            let suffix = |remaining: usize| {
+                let results = remaining.min(self.sections.len());
+                let gaps = remaining - results;
+                format!(
+                    "\n\n未取得・未試読{gaps}件、試読結果{results}件を省略しました。\n[Actionsで試読結果の全文を確認する]({run})"
+                )
+            };
             body = header;
+            let mut remaining = self.gaps.len() + self.sections.len();
             for part in sections {
-                if body.len() + part.len() + suffix.len() + 2 > COMMENT_LIMIT {
+                if body.len() + part.len() + suffix(remaining - 1).len() + 2 > COMMENT_LIMIT {
                     break;
                 }
                 body.push_str("\n\n");
                 body.push_str(part);
+                remaining -= 1;
             }
-            body.push_str(&suffix);
+            body.push_str(&suffix(remaining));
         }
         fs::write(dir.join("reader-comment.md"), body)?;
         Ok(())
