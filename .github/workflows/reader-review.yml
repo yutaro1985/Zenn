@@ -33,12 +33,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # On the PR that introduces this workflow, the trusted base has no reader yet.
+      - name: Build the reader from the PR base
+        id: build
+        if: hashFiles('.github/reader-review/Cargo.toml') != ''
+        working-directory: .github/reader-review
+        run: cargo build --locked --target-dir "$RUNNER_TEMP/reader-build"
+
       - name: Select manuscripts in reading order
         id: prepare
-        # The workflow can appear on a PR before the base contains its program.
-        if: hashFiles('.github/reader-review.rb') != ''
+        if: steps.build.outcome == 'success'
         run: |
-          ruby .github/reader-review.rb prepare > "$RUNNER_TEMP/reader-pages.json"
+          "$RUNNER_TEMP/reader-build/debug/reader-review" prepare > "$RUNNER_TEMP/reader-pages.json"
           jq -r '"has_pages=\(length > 0)"' "$RUNNER_TEMP/reader-pages.json" >> "$GITHUB_OUTPUT"
           echo 'prepared=true' >> "$GITHUB_OUTPUT"
 
@@ -59,7 +65,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           READER_COPILOT: ${{ runner.temp }}/reader-cli/bin/copilot
-        run: ruby .github/reader-review.rb review "$RUNNER_TEMP/reader-pages.json"
+        run: |
+          "$RUNNER_TEMP/reader-build/debug/reader-review" review "$RUNNER_TEMP/reader-pages.json"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.prepare.outputs.has_pages == 'true'
