@@ -127,16 +127,19 @@ impl Response {
 }
 
 impl Memory {
-    fn remember(&mut self, path: &str, response: Response) {
-        self.summaries.push((path.to_owned(), response.summary));
-        for n in response.notes {
-            match n.kind {
+    fn remember(&mut self, path: &str, response: &Response) {
+        self.summaries
+            .push((path.to_owned(), response.summary.clone()));
+        for n in &response.notes {
+            match &n.kind {
                 Kind::Question => {
-                    self.questions
-                        .insert(format!("{path}:{}", n.line), (n.quote, n.reaction));
+                    self.questions.insert(
+                        format!("{path}:{}", n.line),
+                        (n.quote.clone(), n.reaction.clone()),
+                    );
                 }
                 Kind::Resolved { resolves } => {
-                    self.questions.remove(&resolves);
+                    self.questions.remove(resolves);
                 }
                 Kind::Understood => {}
             }
@@ -151,7 +154,14 @@ fn infer(prompt: &str) -> ReaderResult<Response> {
     let dir = tempfile::tempdir().map_err(|_| "could not create an isolated session")?;
     let model = env::var("READER_REVIEW_MODEL").map_err(|_| "missing model setting")?;
     let cli = env::var_os("READER_COPILOT").ok_or("missing CLI setting")?;
-    let mut child = Command::new(cli)
+    let timeout = env::var("READER_TIMEOUT_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| (1..=120).contains(seconds))
+        .unwrap_or(120);
+    let mut child = Command::new("timeout")
+        .args(["-k", "5", &timeout.to_string()])
+        .arg(cli)
         .current_dir(dir.path())
         .env("COPILOT_HOME", dir.path())
         .env_remove("COPILOT_GITHUB_TOKEN")
@@ -184,13 +194,13 @@ fn infer(prompt: &str) -> ReaderResult<Response> {
         .ok_or("Missing CLI output")?
         .take(OUTPUT_LIMIT as u64 + 1)
         .read_to_end(&mut output);
-    if read.is_err() || output.len() > OUTPUT_LIMIT {
-        let _ = child.kill();
-    }
     let status = child
         .wait()
         .map_err(|_| "could not wait for the model CLI")?;
     read.map_err(|_| "could not read the model response")?;
+    if matches!(status.code(), Some(124 | 137)) {
+        return Err("model CLI timed out");
+    }
     if !status.success() || output.len() > OUTPUT_LIMIT {
         return Err("model CLI failed or its output exceeded the size limit");
     }
@@ -239,14 +249,14 @@ fn read_page(
     Ok(response)
 }
 
-pub fn review(groups: Vec<Vec<Page>>, guide: &str) -> Result<(Vec<String>, bool)> {
+pub fn review(groups: Vec<Vec<Page>>, guide: &str) -> Result<report::Report> {
     let (profiles, common) = profiles(guide)?;
     let names: Vec<_> = profiles.iter().map(|p| p.name).collect();
-    let mut sections = Vec::new();
-    let mut complete = true;
+    let mut report = report::Report::default();
     for pages in groups {
         let mut memories: Vec<Memory> = profiles.iter().map(|_| Memory::default()).collect();
-        for (index, page) in pages.iter().enumerate() {
+        let mut reviewed = Vec::new();
+        for page in &pages {
             let text = manuscript::read_blob(&page.blob)?;
             let lines: Vec<_> = text.as_deref().unwrap_or_default().lines().collect();
             let responses = if text.is_some() {
@@ -272,22 +282,18 @@ pub fn review(groups: Vec<Vec<Page>>, guide: &str) -> Result<(Vec<String>, bool)
                 eprintln!("::warning::A manuscript is too large or is not UTF-8 text.");
                 profiles.iter().map(|_| None).collect::<Vec<_>>()
             };
-            sections.push(report::page(&page.path, &lines, &names, &responses));
-            if responses.iter().any(Option::is_none) {
-                complete = false;
-                let remaining: Vec<_> = pages[index + 1..]
-                    .iter()
-                    .map(|p| report::literal(&p.path))
-                    .collect();
-                if !remaining.is_empty() {
-                    sections.push(format!("未試読の後続章　{}", remaining.join("、")));
+            let failed = responses.iter().any(Option::is_none);
+            if !failed {
+                for (memory, response) in memories.iter_mut().zip(responses.iter().flatten()) {
+                    memory.remember(&page.path, response);
                 }
+            }
+            reviewed.push(report::ReviewedPage::new(&page.path, &lines, responses));
+            if failed {
                 break;
             }
-            for (memory, response) in memories.iter_mut().zip(responses.into_iter().flatten()) {
-                memory.remember(&page.path, response);
-            }
         }
+        report.add_group(&names, &reviewed, &pages[reviewed.len()..]);
     }
-    Ok((sections, complete))
+    Ok(report)
 }

@@ -83,7 +83,7 @@ impl Repo {
         fs::write(temp.join("pages.json"), groups.to_string()).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_reader-review"));
         self.configure(&mut command);
-        if scenario == "timeout" {
+        if matches!(scenario, "timeout" | "oversize") {
             command.env("READER_TIMEOUT_SECONDS", "1");
         }
         let output = checked(
@@ -352,6 +352,20 @@ fn a_stalled_reader_leaves_the_other_responses_and_skips_later_chapters() {
 }
 
 #[test]
+fn an_oversized_response_does_not_leave_the_cli_running() {
+    let (repo, base, head) = manuscripts();
+    let groups = repo.prepare(&base, &head);
+    let result = repo.review(&json!([groups[0]]), "oversize");
+    assert_eq!(result.completion, "complete=false\n");
+    let pid = fs::read_to_string(repo.0.path().join("reader.pid")).unwrap();
+    let probe = Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .unwrap();
+    assert!(!probe.status.success(), "model CLI is still running");
+}
+
+#[test]
 fn technical_quotes_keep_the_original_at_signs() {
     let (repo, base, _) = manuscripts();
     let commands = "mise install node@20 / npm install @scope/pkg";
@@ -452,12 +466,12 @@ fn rejects_unknown_resolutions_and_keeps_markup_literal_within_output_limits() {
             .lines()
             .any(|line| line.starts_with("| ` 次 `・6行目 | 未取得 | 理解"))
     );
-    assert!(
-        result
-            .report
-            .contains("`` `a`  ``&#124;``  ＠someone <img> ``")
-    );
-    assert!(!result.report.contains("@someone"));
+    let protected = result
+        .report
+        .matches("`` `a`  ``&#124;``  @someone <img> ``")
+        .count();
+    assert!(protected > 0);
+    assert_eq!(result.report.matches("@someone").count(), protected);
     assert!(!result.report.contains("別の読者:1"));
     assert!(result.report.len() > 60_000);
     assert!(result.comment.len() <= 60_000);
@@ -574,6 +588,11 @@ page=${prompt##*$'\n\n'}
 jq -cn --arg role "$role" --argjson page "$page" '{$role, $page}' > "$(mktemp "$CALLS/call.XXXXXX")"
 if [[ "$SCENARIO" == timeout && "$role" == ジュニア ]]; then
   sleep 4
+fi
+if [[ "$SCENARIO" == oversize && "$role" == ジュニア ]]; then
+  echo "$$" > "$FIXTURE_REPOSITORY/reader.pid"
+  head -c 2097153 /dev/zero
+  exec sleep 4
 fi
 printf '%s\n' '{"type":"session.start"}'
 jq -cn --arg role "$role" --argjson page "$page" --arg scenario "$SCENARIO" '

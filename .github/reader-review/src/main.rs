@@ -21,15 +21,16 @@ fn main() -> Result<()> {
         [cmd, plan] if cmd == "review" => {
             let groups = serde_json::from_reader(fs::File::open(plan)?)?;
             let guide = fs::read_to_string("docs/reader-review.md")?;
-            let (sections, complete) = reader::review(groups, &guide)?;
-            report::write(&head, &sections)?;
+            let report = reader::review(groups, &guide)?;
+            report.write(&head)?;
             if let Some(output) = env::var_os("GITHUB_OUTPUT") {
                 writeln!(
                     fs::OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(output)?,
-                    "complete={complete}"
+                    "complete={}",
+                    report.complete()
                 )?;
             }
         }

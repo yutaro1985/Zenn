@@ -1,9 +1,15 @@
 use crate::{
     Result,
+    manuscript::Page,
     reader::{Kind, Response},
 };
 use regex::Regex;
-use std::{collections::BTreeSet, env, fs, path::PathBuf, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    env, fs,
+    path::PathBuf,
+    sync::LazyLock,
+};
 
 static CONTROL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]").unwrap());
@@ -12,8 +18,8 @@ pub fn valid_text(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= limit && !CONTROL.is_match(text)
 }
 
-pub fn literal(text: &str) -> String {
-    let safe = CONTROL.replace_all(text, " ").replace('@', "＠");
+fn literal(text: &str) -> String {
+    let safe = CONTROL.replace_all(text, " ");
     let longest = safe.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat(longest + 1);
     // A table delimiter must be escaped outside any code span.
@@ -60,93 +66,167 @@ fn headings<'a>(lines: &[&'a str]) -> Vec<Option<&'a str>> {
         .collect()
 }
 
-pub fn page(path: &str, lines: &[&str], names: &[&str], responses: &[Option<Response>]) -> String {
-    let mut rows = vec![
-        format!("### {}", literal(path)),
-        String::new(),
-        "| 読者 | 読んで理解したこと |".into(),
-        "| --- | --- |".into(),
-    ];
-    for (name, response) in names.iter().zip(responses) {
-        let summary = response
-            .as_ref()
-            .map_or_else(|| "未取得".into(), |r| literal(&r.summary));
-        rows.push(format!("| {name} | {summary} |"));
-    }
-    let locations: BTreeSet<_> = responses
-        .iter()
-        .flatten()
-        .flat_map(|r| r.notes.iter().map(|n| n.line))
-        .collect();
-    if !locations.is_empty() {
-        let headings = headings(lines);
-        rows.extend([
-            String::new(),
-            format!("| 箇所 | {} |", names.join(" | ")),
-            "| --- | --- | --- | --- |".into(),
-        ]);
-        for line in locations {
-            let mut cells = Vec::new();
-            for response in responses {
-                let Some(response) = response else {
-                    cells.push("未取得".into());
-                    continue;
-                };
-                let Some(note) = response.notes.iter().find(|n| n.line == line) else {
-                    cells.push("言及なし".into());
-                    continue;
-                };
-                let kind = match &note.kind {
-                    Kind::Understood => "理解".to_string(),
-                    Kind::Question => "疑問".to_string(),
-                    Kind::Resolved { resolves } => format!("解決（{} の疑問）", literal(resolves)),
-                };
-                cells.push(format!(
-                    "{kind} {}<br>{}",
-                    literal(&note.quote),
-                    literal(&note.reaction)
-                ));
-            }
-            let heading = headings[line - 1]
-                .map(|s| format!("{}・", literal(s)))
-                .unwrap_or_default();
-            rows.push(format!("| {heading}{line}行目 | {} |", cells.join(" | ")));
-        }
-    }
-    rows.join("\n")
+pub struct ReviewedPage<'a> {
+    path: &'a str,
+    locations: BTreeMap<usize, String>,
+    responses: Vec<Option<Response>>,
 }
 
-pub fn write(head: &str, sections: &[String]) -> Result<()> {
-    let header =
-        format!("<!-- zenn-reader-review -->\n## 3人の読者による試読\n\n対象コミット `{head}`");
-    let mut body = std::iter::once(&header)
-        .chain(sections)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let dir = PathBuf::from(env::var("RUNNER_TEMP")?);
-    fs::write(dir.join("reader-review.md"), &body)?;
-    const COMMENT_LIMIT: usize = 60_000;
-    if body.len() > COMMENT_LIMIT {
-        let run = format!(
-            "{}/{}/actions/runs/{}",
-            env::var("GITHUB_SERVER_URL")?,
-            env::var("GITHUB_REPOSITORY")?,
-            env::var("GITHUB_RUN_ID")?
-        );
-        let suffix = format!(
-            "\n\n[試読結果の全文はActionsの reader-review レポートで確認できます]({run})。"
-        );
-        body = header;
-        for part in sections {
-            if body.len() + part.len() + suffix.len() + 2 > COMMENT_LIMIT {
-                break;
-            }
-            body.push_str("\n\n");
-            body.push_str(part);
+impl<'a> ReviewedPage<'a> {
+    pub fn new(path: &'a str, lines: &[&str], responses: Vec<Option<Response>>) -> Self {
+        let headings = headings(lines);
+        let mut locations = BTreeMap::new();
+        for note in responses.iter().flatten().flat_map(|r| &r.notes) {
+            let line = note.line;
+            locations.entry(line).or_insert_with(|| {
+                let heading = headings[line - 1]
+                    .map(|s| format!("{}・", literal(s)))
+                    .unwrap_or_default();
+                format!("{heading}{line}行目")
+            });
         }
-        body.push_str(&suffix);
+        Self {
+            path,
+            locations,
+            responses,
+        }
     }
-    fs::write(dir.join("reader-comment.md"), body)?;
-    Ok(())
+
+    fn render(&self, names: &[&str], answers: &HashMap<(usize, &str), String>) -> String {
+        let mut rows = vec![
+            format!("### {}", literal(self.path)),
+            String::new(),
+            "| 読者 | 読んで理解したこと |".into(),
+            "| --- | --- |".into(),
+        ];
+        for (name, response) in names.iter().zip(&self.responses) {
+            let summary = response
+                .as_ref()
+                .map_or_else(|| "未取得".into(), |r| literal(&r.summary));
+            rows.push(format!("| {name} | {summary} |"));
+        }
+        if !self.locations.is_empty() {
+            rows.extend([
+                String::new(),
+                format!("| 箇所 | {} |", names.join(" | ")),
+                "| --- | --- | --- | --- |".into(),
+            ]);
+            for (&line, location) in &self.locations {
+                let id = format!("{}:{line}", self.path);
+                let mut cells = Vec::new();
+                for (reader, response) in self.responses.iter().enumerate() {
+                    let Some(response) = response else {
+                        cells.push("未取得".into());
+                        continue;
+                    };
+                    let Some(note) = response.notes.iter().find(|n| n.line == line) else {
+                        cells.push("言及なし".into());
+                        continue;
+                    };
+                    let kind = match &note.kind {
+                        Kind::Understood => "理解".to_string(),
+                        Kind::Question => "疑問".to_string(),
+                        Kind::Resolved { resolves } => {
+                            format!("解決（{} の疑問）", literal(resolves))
+                        }
+                    };
+                    let mut cell = format!(
+                        "{kind} {}<br>{}",
+                        literal(&note.quote),
+                        literal(&note.reaction)
+                    );
+                    if let Some(answer) = answers.get(&(reader, id.as_str())) {
+                        cell.push_str(answer);
+                    }
+                    cells.push(cell);
+                }
+                rows.push(format!("| {location} | {} |", cells.join(" | ")));
+            }
+        }
+        rows.join("\n")
+    }
+}
+
+#[derive(Default)]
+pub struct Report {
+    sections: Vec<String>,
+    gaps: Vec<String>,
+}
+
+impl Report {
+    pub fn complete(&self) -> bool {
+        self.gaps.is_empty()
+    }
+
+    pub fn add_group(&mut self, names: &[&str], pages: &[ReviewedPage], unread: &[Page]) {
+        let mut answers = HashMap::new();
+        for page in pages {
+            for (reader, response) in page.responses.iter().enumerate() {
+                let Some(response) = response else {
+                    self.gaps
+                        .push(format!("未取得　{}・{}", literal(page.path), names[reader]));
+                    continue;
+                };
+                for note in &response.notes {
+                    if let Kind::Resolved { resolves } = &note.kind {
+                        answers
+                            .entry((reader, resolves.as_str()))
+                            .or_insert_with(|| {
+                                format!(
+                                    "<br>解決　{}・{}　{}",
+                                    literal(page.path),
+                                    page.locations[&note.line],
+                                    literal(&note.quote)
+                                )
+                            });
+                    }
+                }
+            }
+        }
+        for page in unread {
+            self.gaps
+                .push(format!("未試読の後続章　{}", literal(&page.path)));
+        }
+        self.sections
+            .extend(pages.iter().map(|p| p.render(names, &answers)));
+    }
+
+    pub fn write(&self, head: &str) -> Result<()> {
+        let mut header =
+            format!("<!-- zenn-reader-review -->\n## 3人の読者による試読\n\n対象コミット `{head}`");
+        if !self.complete() {
+            header.push_str("\n\n**一部の回答を取得できませんでした。**");
+        }
+        let sections = self.gaps.iter().chain(&self.sections);
+        let mut body = std::iter::once(&header)
+            .chain(sections.clone())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let dir = PathBuf::from(env::var("RUNNER_TEMP")?);
+        fs::write(dir.join("reader-review.md"), &body)?;
+        const COMMENT_LIMIT: usize = 60_000;
+        if body.len() > COMMENT_LIMIT {
+            let run = format!(
+                "{}/{}/actions/runs/{}",
+                env::var("GITHUB_SERVER_URL")?,
+                env::var("GITHUB_REPOSITORY")?,
+                env::var("GITHUB_RUN_ID")?
+            );
+            let suffix = format!(
+                "\n\n[試読結果の全文はActionsの reader-review レポートで確認できます]({run})。"
+            );
+            body = header;
+            for part in sections {
+                if body.len() + part.len() + suffix.len() + 2 > COMMENT_LIMIT {
+                    break;
+                }
+                body.push_str("\n\n");
+                body.push_str(part);
+            }
+            body.push_str(&suffix);
+        }
+        fs::write(dir.join("reader-comment.md"), body)?;
+        Ok(())
+    }
 }
