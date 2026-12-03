@@ -47,9 +47,13 @@
 
 ## 記事や本の読者レビュー
 
-Codexでこのリポジトリを開き、[読者レビューガイド](docs/reader-review.md)と原稿を指定します。
+このリポジトリ内で記事や本の章のMarkdownを追加・変更したPRを開くと、3人の読者の反応がPRにコメントされます。
+追加のpushでは同じコメントが更新されます。
+本は変更した掲載章を目次順に試読します。
 
-> `docs/reader-review.md`の手順に従って、`articles/introduction_of_mise.md`を3人の独立したサブエージェントで試読してください。
+手元でも、使いたいAIエージェントに[読者レビューガイド](docs/reader-review.md)と原稿を指定して依頼できます。
+
+> `docs/reader-review.md`の手順に従って、`articles/introduction_of_mise.md`を3人の独立した読者に試読してもらってください。
 
 本を読む場合は、記事のパスを本のディレクトリに置き換えてください。
 一部の章だけを読む場合は章名も添えます。

@@ -41,6 +41,10 @@ jobs:
       - name: Smoke-test Zenn CLI
         run: pnpm exec zenn --version
 
+      - name: Test the reader review workflow
+        working-directory: .github/reader-review
+        run: cargo test --locked
+
   dependency-review:
     name: dependency-review
     if: github.event_name == 'pull_request'

@@ -1,0 +1,128 @@
+name: Reader Review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: reader-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
+
+jobs:
+  review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      copilot-requests: write
+    outputs:
+      prepared: ${{ steps.prepare.outputs.prepared }}
+      has_pages: ${{ steps.prepare.outputs.has_pages }}
+      complete: ${{ steps.readers.outputs.complete }}
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      READER_REVIEW_MODEL: ${{ vars.READER_REVIEW_MODEL || 'gemini-4-hydrogen' }}
+    steps:
+      - name: Reserve the last three minutes for saving the review
+        run: |
+          now=$(date +%s)
+          echo "READER_DEADLINE=$((now + 27 * 60))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # On the PR that introduces this workflow, the trusted base has no reader yet.
+      - name: Build the reader from the PR base
+        id: build
+        if: hashFiles('.github/reader-review/Cargo.toml') != ''
+        working-directory: .github/reader-review
+        run: cargo build --locked --target-dir "$RUNNER_TEMP/reader-build"
+
+      - name: Select manuscripts in reading order
+        id: prepare
+        if: steps.build.outcome == 'success'
+        run: |
+          "$RUNNER_TEMP/reader-build/debug/reader-review" prepare > "$RUNNER_TEMP/reader-pages.json"
+          jq -r '"has_pages=\(length > 0)"' "$RUNNER_TEMP/reader-pages.json" >> "$GITHUB_OUTPUT"
+          echo 'prepared=true' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        if: steps.prepare.outputs.has_pages == 'true'
+        with:
+          node-version: 24.13.0
+          package-manager-cache: false
+
+      - name: Install the inference CLI
+        if: steps.prepare.outputs.has_pages == 'true'
+        working-directory: ${{ runner.temp }}
+        run: npm install --global --prefix "$RUNNER_TEMP/reader-cli" --no-audit --no-fund @github/copilot@1.0.118
+
+      - name: Read the manuscripts independently
+        id: readers
+        if: steps.prepare.outputs.has_pages == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          READER_COPILOT: ${{ runner.temp }}/reader-cli/bin/copilot
+        run: |
+          "$RUNNER_TEMP/reader-build/debug/reader-review" review "$RUNNER_TEMP/reader-pages.json"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.prepare.outputs.has_pages == 'true'
+        with:
+          name: reader-review
+          path: |
+            ${{ runner.temp }}/reader-review.md
+            ${{ runner.temp }}/reader-comment.md
+          if-no-files-found: error
+          retention-days: 7
+
+  comment:
+    needs: review
+    if: needs.review.outputs.prepared == 'true' && (needs.review.outputs.has_pages == 'true' || github.event.action != 'opened')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.review.outputs.has_pages == 'true'
+        with:
+          name: reader-review
+          path: ${{ runner.temp }}/reader-result
+
+      - name: Create or update the readers' comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HAS_PAGES: ${{ needs.review.outputs.has_pages }}
+          COMPLETE: ${{ needs.review.outputs.complete }}
+        run: |
+          route="repos/$GITHUB_REPOSITORY"
+          comments="$route/issues/$PR_NUMBER/comments"
+          id=$(gh api --paginate "$comments?per_page=100" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- zenn-reader-review -->\n"))) | .id')
+          [[ -z "$id" || "$id" =~ ^[0-9]+$ ]]
+          body="$RUNNER_TEMP/reader-result/reader-comment.md"
+          if [[ "$HAS_PAGES" != true ]]; then
+            [[ -n "$id" ]] || exit 0
+            body="$RUNNER_TEMP/reader-empty.md"
+            printf '<!-- zenn-reader-review -->\n## 3人の読者による試読\n\n対象コミット %s に試読対象の変更はありません。\n' "$HEAD_SHA" > "$body"
+          fi
+          current=$(gh api "$route/pulls/$PR_NUMBER" --jq '[.state, .head.sha, .head.repo.full_name] | @tsv')
+          [[ "$current" == "open"$'\t'"$HEAD_SHA"$'\t'"$GITHUB_REPOSITORY" ]] || exit 0
+          if [[ -n "$id" ]]; then
+            gh api --method PATCH "$route/issues/comments/$id" --field "body=@$body" --silent
+          else
+            gh api --method POST "$comments" --field "body=@$body" --silent
+          fi
+          if [[ "$COMPLETE" == false ]]; then
+            echo '::error::Some reader responses were unavailable. The comment contains the partial review.'
+            exit 1
+          fi
