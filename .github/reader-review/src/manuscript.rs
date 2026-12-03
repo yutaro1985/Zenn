@@ -53,25 +53,26 @@ struct Contents {
 
 fn chapter_order(book: &str, files: &BTreeMap<&str, &str>) -> Result<Vec<String>> {
     let prefix = format!("{book}/");
-    let config = ["config.yaml", "config.yml"]
+    let oid = ["config.yaml", "config.yml"]
         .iter()
-        .find_map(|name| files.get(format!("{prefix}{name}").as_str()));
-    if let Some(oid) = config {
-        let text = read_blob(oid)?.ok_or("Book configuration is too large or is not UTF-8 text")?;
-        let options = serde_saphyr::options! {
-            budget: serde_saphyr::budget! { max_aliases: 0 },
-            reject_unsupported_tags: true,
-        };
-        let config: Option<Contents> = serde_saphyr::from_str_with_options(&text, options)
-            .map_err(|_| "Invalid book configuration")?;
-        if let Some(chapters) = config.and_then(|c| c.chapters).filter(|c| !c.is_empty()) {
-            let mut seen = HashSet::new();
-            return Ok(chapters
-                .iter()
-                .filter(|slug| seen.insert(*slug))
-                .map(|slug| format!("{prefix}{slug}.md"))
-                .collect());
-        }
+        .find_map(|name| files.get(format!("{prefix}{name}").as_str()))
+        .ok_or("Missing book configuration")?;
+    let text = read_blob(oid)?.ok_or("Book configuration is too large or is not UTF-8 text")?;
+    let options = serde_saphyr::options! {
+        budget: serde_saphyr::budget! { max_aliases: 0 },
+        reject_unsupported_tags: true,
+        no_schema: true,
+        strict_booleans: true,
+    };
+    let config: Contents = serde_saphyr::from_str_with_options(&text, options)
+        .map_err(|_| "Invalid book configuration")?;
+    if let Some(chapters) = config.chapters.filter(|c| !c.is_empty()) {
+        let mut seen = HashSet::new();
+        return Ok(chapters
+            .iter()
+            .filter(|slug| seen.insert(*slug))
+            .map(|slug| format!("{prefix}{slug}.md"))
+            .collect());
     }
 
     let mut numbered = Vec::new();
