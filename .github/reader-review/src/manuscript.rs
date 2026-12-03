@@ -26,6 +26,10 @@ fn git(args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+fn git_paths(args: &[&str]) -> Result<String> {
+    String::from_utf8(git(args)?).map_err(|_| "Git returned a non-UTF-8 path".into())
+}
+
 // Only regular Git blobs from the PR tree are eligible; never follow paths from the PR.
 pub fn read_blob(oid: &str) -> Result<Option<String>> {
     if !object_id(oid) {
@@ -101,7 +105,7 @@ pub fn select(base: &str, head: &str) -> Result<Vec<Vec<Page>>> {
     if !object_id(base) || !object_id(head) {
         return Err("Invalid commit".into());
     }
-    let tree = String::from_utf8(git(&["ls-tree", "-rz", head, "--", "articles", "books"])?)?;
+    let tree = git_paths(&["ls-tree", "-rz", head, "--", "articles", "books"])?;
     let mut files = BTreeMap::new();
     for entry in tree.split_terminator('\0') {
         let (mode, path) = entry.split_once('\t').ok_or("Invalid Git tree entry")?;
@@ -113,7 +117,7 @@ pub fn select(base: &str, head: &str) -> Result<Vec<Vec<Page>>> {
         }
     }
 
-    let changed = String::from_utf8(git(&[
+    let changed = git_paths(&[
         "diff",
         "--no-ext-diff",
         "--no-renames",
@@ -124,7 +128,7 @@ pub fn select(base: &str, head: &str) -> Result<Vec<Vec<Page>>> {
         "--",
         "articles",
         "books",
-    ])?)?;
+    ])?;
     let mut groups = Vec::new();
     let mut books: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for path in changed.split_terminator('\0') {

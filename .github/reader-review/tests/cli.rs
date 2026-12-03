@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -43,6 +45,10 @@ impl Repo {
 
     fn commit(&self) -> String {
         self.git(&["add", "-A"]);
+        self.commit_index()
+    }
+
+    fn commit_index(&self) -> String {
         self.git(&[
             "-c",
             "user.name=Fixture",
@@ -196,6 +202,35 @@ fn prepares_only_changed_published_manuscripts_in_reading_order() {
     assert_eq!(
         paths(&repo.prepare(&base, &repo.commit()))[1],
         [DETAIL, START]
+    );
+}
+
+#[test]
+fn invalid_paths_do_not_dump_the_git_file_list() {
+    let (repo, base, head) = manuscripts();
+    let blob = repo.git(&["rev-parse", &format!("{head}:{ARTICLE}")]);
+    // Git can store names that cannot be created on a macOS filesystem.
+    let mut git = Command::new("git");
+    repo.configure(&mut git);
+    checked(
+        git.args([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "100644",
+            blob.trim(),
+        ])
+        .arg(OsStr::from_bytes(b"articles/non-utf8-\xff.txt")),
+    );
+    let output = repo
+        .prepare_command(&base, &repo.commit_index())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim(),
+        "Error: \"Git returned a non-UTF-8 path\""
     );
 }
 
