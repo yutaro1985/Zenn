@@ -83,6 +83,9 @@ impl Repo {
         fs::write(temp.join("pages.json"), groups.to_string()).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_reader-review"));
         self.configure(&mut command);
+        if scenario == "timeout" {
+            command.env("READER_TIMEOUT_SECONDS", "1");
+        }
         let output = checked(
             command
                 .arg("review")
@@ -241,18 +244,46 @@ fn rejects_invalid_book_configs_before_reading() {
         "titles: &titles [start]\nchapters: *titles",
         "chapters: [{unexpected: private-text}]",
         "chapters: [start]\n---\nchapters: [detail]",
+        "chapters: [1]",
+        "chapters: [true]",
+        "chapters: [null]",
     ] {
         repo.write("books/demo/config.yaml", config);
         let output = repo
             .prepare_command(&base, &repo.commit())
             .output()
             .unwrap();
-        assert!(!output.status.success());
+        assert!(!output.status.success(), "unexpectedly accepted {config}");
         assert!(output.stdout.is_empty());
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains("Invalid book configuration"));
         assert!(!error.contains("private-text"));
     }
+}
+
+#[test]
+fn requires_a_book_config_and_distinguishes_quoted_chapter_names() {
+    let repo = Repo::new();
+    repo.write("README.md", "base");
+    let base = repo.commit();
+    repo.write("books/demo/1.intro.md", "序章");
+    let missing = repo
+        .prepare_command(&base, &repo.commit())
+        .output()
+        .unwrap();
+    assert!(
+        !missing.status.success(),
+        "accepted a book without a config"
+    );
+    assert!(missing.stdout.is_empty());
+
+    repo.write("books/demo/config.yml", "chapters: ['1', on]\n");
+    repo.write("books/demo/1.md", "数字の章名");
+    repo.write("books/demo/on.md", "文字列の章名");
+    assert_eq!(
+        paths(&repo.prepare(&base, &repo.commit())),
+        [vec!["books/demo/1.md", "books/demo/on.md"]]
+    );
 }
 
 #[test]
@@ -287,7 +318,84 @@ fn only_the_same_readers_history_reaches_the_next_chapter() {
             .iter()
             .all(|text| line.contains(text))
     }));
+    let original = result
+        .report
+        .lines()
+        .find(|l| l.starts_with("| ` 操作 `・2行目"))
+        .unwrap();
+    let readers: Vec<_> = original.split('|').skip(2).take(3).collect();
+    for expected in ["解決", DETAIL, "補足", "作業セットは保存先です。"] {
+        assert!(
+            readers[0].contains(expected),
+            "missing {expected} in {}",
+            readers[0]
+        );
+    }
+    for cell in &readers[1..] {
+        assert!(cell.contains("疑問") && !cell.contains("解決"));
+    }
     assert_eq!(result.comment, result.report);
+}
+
+#[test]
+fn a_stalled_reader_leaves_the_other_responses_and_skips_later_chapters() {
+    let (repo, base, head) = manuscripts();
+    let groups = repo.prepare(&base, &head);
+    let result = repo.review(&json!([groups[1]]), "timeout");
+    assert_eq!(result.completion, "complete=false\n");
+    assert_eq!(result.calls.len(), 3);
+    assert!(result.comment.contains("| ジュニア | 未取得 |"));
+    for name in &ROLES[1..] {
+        assert!(result.comment.contains(&format!("| {name} | ` 読めた ` |")));
+    }
+    assert!(result.comment.contains("未試読の後続章") && result.comment.contains(DETAIL));
+}
+
+#[test]
+fn technical_quotes_keep_the_original_at_signs() {
+    let (repo, base, _) = manuscripts();
+    let commands = "mise install node@20 / npm install @scope/pkg";
+    repo.write(ARTICLE, &format!("# 実行\n{commands}\n"));
+    let groups = repo.prepare(&base, &repo.commit());
+    let result = repo.review(&json!([groups[0]]), "history");
+    assert_eq!(result.completion, "complete=true\n");
+    assert_eq!(
+        result.comment.matches(commands).count(),
+        3,
+        "{}",
+        result.comment
+    );
+}
+
+#[test]
+fn a_shortened_comment_still_identifies_the_failed_reader_and_unread_chapter() {
+    let repo = Repo::new();
+    repo.write("README.md", "base");
+    let base = repo.commit();
+    repo.write(
+        "books/demo/config.yaml",
+        "chapters: [one, two, three, four, five, six]",
+    );
+    for chapter in ["one", "two", "three", "four", "five", "six"] {
+        repo.write(
+            &format!("books/demo/{chapter}.md"),
+            "# 見出し\n例1\n例2\n例3\n",
+        );
+    }
+    let result = repo.review(&repo.prepare(&base, &repo.commit()), "late_failure");
+    assert_eq!(result.completion, "complete=false\n");
+    assert!(result.report.len() > 60_000);
+    assert!(result.comment.len() <= 60_000 && result.comment.contains("actions/runs/42"));
+    let header = result.comment.split("\n### ").next().unwrap();
+    for expected in [
+        "未取得",
+        "ジュニア",
+        "books/demo/five.md",
+        "未試読",
+        "books/demo/six.md",
+    ] {
+        assert!(header.contains(expected), "missing {expected} in {header}");
+    }
 }
 
 #[test]
@@ -464,6 +572,9 @@ prompt=${!#}
 role=${prompt%%$'\n'*}
 page=${prompt##*$'\n\n'}
 jq -cn --arg role "$role" --argjson page "$page" '{$role, $page}' > "$(mktemp "$CALLS/call.XXXXXX")"
+if [[ "$SCENARIO" == timeout && "$role" == ジュニア ]]; then
+  sleep 4
+fi
 printf '%s\n' '{"type":"session.start"}'
 jq -cn --arg role "$role" --argjson page "$page" --arg scenario "$SCENARIO" '
   def note($kind; $line; $quote; $reaction): {$kind, $line, $quote, $reaction};
@@ -473,12 +584,18 @@ jq -cn --arg role "$role" --argjson page "$page" --arg scenario "$SCENARIO" '
     $page["行"][-1][1] as $quote |
     ("所感・" + $role) as $reaction |
     answer("要点・" + $role; [
-      if $path == "books/demo/detail.md" then
+      if $path == "books/demo/detail.md" and $role == "ジュニア" then
         note("解決"; 2; $quote; $reaction) + {resolves: "books/demo/start.md:2"}
       else
         note("疑問"; 2; $quote; $reaction)
       end
     ])
+  elif $scenario == "late_failure" then
+    if $path == "books/demo/five.md" and $role == "ジュニア" then
+      answer("要点"; [note("疑問"; 2; "原稿にない引用"; "不明")])
+    else
+      answer("要" * 500; [$page["行"][] | select(.[0] > 1) | note("理解"; .[0]; .[1]; "反" * 500)])
+    end
   elif $scenario == "invalid_quote" and $path == "books/demo/start.md" and $role == "ジュニア" then
     answer("要点"; [note("疑問"; 2; "原稿にない引用"; "不明")])
   elif $scenario == "markup" and $role == "ジュニア" then
