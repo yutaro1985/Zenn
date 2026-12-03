@@ -41,6 +41,9 @@ jobs:
       - name: Smoke-test Zenn CLI
         run: pnpm exec zenn --version
 
+      - name: Test the reader review workflow
+        run: ruby .github/tests/reader_review_test.rb
+
   dependency-review:
     name: dependency-review
     if: github.event_name == 'pull_request'
