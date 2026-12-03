@@ -26,7 +26,7 @@ module ReaderReview
     changed.select! { |path| files.key?(path) && path.end_with?(".md") }
     groups = changed.grep(%r{\Aarticles/[^/]+\.md\z}).map { |path| [{ path: path, blob: files.fetch(path) }] }
     changed.grep(%r{\Abooks/[^/]+/[^/]+\.md\z}).group_by { |path| File.dirname(path) }.each do |book, selected|
-      config = files["#{book}/config.yaml"]
+      config = files["#{book}/config.yaml"] || files["#{book}/config.yml"]
       raise "Book configuration is too large" if config && git("cat-file", "-s", config).to_i > 120_000
       settings = config && YAML.safe_load(git("cat-file", "blob", config), permitted_classes: [Date, Time])
       raise "Invalid book configuration" unless settings.nil? || settings.is_a?(Hash)
@@ -72,6 +72,7 @@ module ReaderReview
     各項目の kind は「理解」「疑問」「解決」、line は今回の原稿の1始まりの行番号、quote はその行にある短い原文、reaction は自分の反応です。
     以前の疑問が今回解けた項目では、kind を「解決」とし、resolves に既読メモの疑問のIDをそのまま入れてください。
     当てはまる項目がなければ notes は空配列にします。1行に複数の指摘を重ねず、結果にはリンクやメンションを含めません。
+    各項目は1行とし、summary と reaction は各500文字以内、quote は300文字以内で返してください。
     例の形は {"summary":"要点","notes":[{"kind":"疑問","line":3,"quote":"短い原文","reaction":"迷った理由"}]} です。
   RULES
 
@@ -86,17 +87,19 @@ module ReaderReview
         "--no-custom-instructions", "--no-ask-user", "--no-auto-update", "--sync-session=off",
         "-p", prompt, chdir: dir)
       raise "モデル実行に失敗" unless status.success? && output.bytesize <= 2 * 1024 * 1024
-      event = output.lines.map { |line| JSON.parse(line) }.reverse.find { |entry| entry["type"] == "assistant.message" }
-      data = event&.fetch("data", nil)
-      raise "モデルの応答を確認できません" unless data && data["model"] == model
-      content = data.fetch("content").strip
-      content = content.sub(/\A```(?:json)?\s*\n/i, "").sub(/\n```\z/, "")
+      events = output.lines.map { |line| JSON.parse(line) }
+      message = events.reverse.find { |entry| entry.is_a?(Hash) && entry["type"] == "assistant.message" }
+      data = message && message["data"]
+      raise "モデルの応答を確認できません" unless data.is_a?(Hash) && data["model"] == model
+      content = data["content"]
+      raise "応答本文を取得できません" unless content.is_a?(String) && content.valid_encoding? && !content.strip.empty?
+      content = content.strip.sub(/\A```(?:json)?\s*\n/i, "").sub(/\n```\z/, "")
       JSON.parse(content)
     end
   end
 
   def text?(value, limit)
-    value.is_a?(String) && value.size.between?(1, limit) && !value.strip.empty? &&
+    value.is_a?(String) && value.valid_encoding? && value.size.between?(1, limit) && !value.strip.empty? &&
       !value.match?(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/)
   end
 

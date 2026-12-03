@@ -23,6 +23,7 @@ class ReaderReviewTest < Minitest::Test
       Dir.chdir(dir) do
         ReaderReview.git("init", "-q")
         write("books/demo/config.yaml", "published_at: 2026-12-03\nchapters: [intro, start, detail]\n")
+        write("books/demo/config.yml", "chapters: [detail, start]\n")
         write("books/demo/intro.md", "# はじめに\n")
         write("articles/deleted.md", "old")
         base = commit
@@ -53,6 +54,9 @@ class ReaderReviewTest < Minitest::Test
                    selected.last.map { |p| p.fetch(:path) }
       write("README.md", "対象外の追加\n")
       assert_empty ReaderReview.manuscripts(head, commit)
+      File.unlink("books/demo/config.yaml")
+      alternative = ReaderReview.manuscripts(base, commit).find { |g| g.first[:path].start_with?("books/demo/") }
+      assert_equal %w[books/demo/detail.md books/demo/start.md], alternative&.map { |p| p.fetch(:path) }
     end
   end
 
@@ -136,8 +140,9 @@ class ReaderReviewTest < Minitest::Test
         abort if ENV["COPILOT_GITHUB_TOKEN"] || ENV["GH_TOKEN"]
         abort unless %w[--model=test-model --available-tools=__none__ --disable-builtin-mcps --no-custom-instructions --sync-session=off].all? { |arg| ARGV.include?(arg) }
         puts JSON.generate(type: "session.start")
-        model = ARGV.last == "valid" ? "test-model" : "other-model"
-        puts JSON.generate(type: "assistant.message", data: { model: model, content: '{"summary":"読めた","notes":[]}' })
+        model = ARGV.last == "wrong model" ? "other-model" : "test-model"
+        content = '{"summary":"読めた","notes":[]}' unless ARGV.last.start_with?("ジュニア\n")
+        puts JSON.generate(type: "assistant.message", data: { model: model, content: content })
       RUBY
       File.chmod(0755, cli)
       old_cli, old_model = ENV["READER_COPILOT"], ENV["READER_REVIEW_MODEL"]
@@ -145,6 +150,13 @@ class ReaderReviewTest < Minitest::Test
         ENV["READER_COPILOT"], ENV["READER_REVIEW_MODEL"] = cli, "test-model"
         assert_equal "読めた", ReaderReview.infer("valid").fetch("summary")
         assert_raises(RuntimeError) { ReaderReview.infer("wrong model") }
+        with_manuscripts do |groups, _|
+          sections = complete = nil
+          capture_io { sections, complete = ReaderReview.review([groups.first], GUIDE, &ReaderReview.method(:infer)) }
+          refute complete
+          assert_equal 1, sections.first.scan("未取得").size
+          assert_equal 2, sections.first.scan("読めた").size
+        end
       ensure
         ENV["READER_COPILOT"], ENV["READER_REVIEW_MODEL"] = old_cli, old_model
       end
