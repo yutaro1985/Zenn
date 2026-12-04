@@ -84,10 +84,16 @@ mise bootstrap packages apply --dry-run
 `--only dotfiles`ではまだパッケージは入りません。
 VMで`status`を実行すると、OpenSSLとFirefoxはどちらも`missing`でした。
 続くdry-runでは、miseが`/opt/homebrew`を作ってOpenSSLの依存パッケージ`ca-certificates`を入れることと、Firefoxをどこに置くかを確認できました。
-一方、普段のMacにはすでにFirefoxがあったのに、そちらでもmiseは`missing`と表示しました。
-すでに使っているMacで試すときは、`missing`という表示だけで判断せず、配置先に自分が使っているアプリケーションがないか確認してください[^existing-cask]。
 
-VMで`apply`を実行し、もう一度`status`を確認しました。
+:::message alert
+普段のMacでは、すでにFirefoxがあるのに`missing`と表示されました。
+`brew-cask:`の場合、[miseはcaskのインストール記録を調べます](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/cask/state.rs#L581-L666)。
+miseとHomebrewのどちらにも記録がなければ、`/Applications/Firefox.app`があっても`missing`です。
+このまま上の設定で`apply`を実行すると、miseは警告を出してFirefoxを置き換えます。
+今のFirefoxを置き換えずにmiseで管理するには、`apply`の前に`"brew-cask:firefox" = { os = "macos", adopt = true }`と指定します[^existing-cask]。
+:::
+
+Firefoxが入っていないVMで`apply`を実行し、もう一度`status`を確認しました。
 
 ```shell
 mise bootstrap packages apply
@@ -121,8 +127,30 @@ bashとzshの両方で上のコマンドを実行し、同じバージョンを�
 `command -v brew`の出力も空のままでした。
 このVMではHomebrew本体を入れずに、dotfilesリポジトリの設定からOpenSSLとFirefoxをインストールできました。
 
-`brew:`で入れたコマンドにはmiseのshimsがありません。
-`/opt/homebrew/bin`にリンクを作るformulaの場合は、そのディレクトリを`PATH`に加えて使います。
+:::details Firefoxがすでにある場合の検証結果（adoptの指定あり・なし）
+
+普段のMacでは`apply`を実行せず、比較用にHomebrew 7.0.12が入った別のVMを用意しました。
+検証環境はmacOS 26.6.2（arm64）、mise 2026.11.16、bashです。
+Mozillaが配布するFirefox 161.0を`/Applications`にコピーし、この状態のVMを複製しました。
+
+実行前はどちらも`missing`でした。
+それぞれのVMで`mise bootstrap packages apply`を実行し、`status`の表示と`Firefox.app`内の`Info.plist`にあるバージョンを比べました。
+
+| `brew-cask:firefox`の設定 | 実行後の`status` | 実行後のFirefox本体 |
+| --- | --- | --- |
+| `adopt`の指定なし | `161.0.1  installed (auto-updates)` | 警告が出て161.0.1に置き換わった |
+| `adopt = true` | `161.0.1  installed (auto-updates)` | 161.0のまま |
+
+どちらも`status`の表示は同じですが、`adopt = true`を指定したときだけ元のFirefoxが残りました。
+別のバージョンでもそのまま引き継げたのは、Firefoxが自動更新するアプリケーションだからです。
+自動更新しないアプリケーションでは、ダウンロードしたものと手元のものが一致しないと、`adopt = true`を指定しても引き継げません[^existing-cask]。
+
+:::
+
+miseの[shims](https://github.com/jdx/mise/blob/v2026.11.16/docs/dev-tools/shims.md#L5-L12)は、コマンドを実行したディレクトリに応じて、`[tools]`で指定したバージョンの実行ファイルを呼び出します。
+一方、miseは`brew:`で入れたコマンドにはshimsを作りません。
+`/opt/homebrew/bin`にリンクを作るformulaなら、このディレクトリを`PATH`に加えるとコマンド名だけで実行できます。
+今回の[`openssl@3`は`/opt/homebrew/bin`にリンクを作らない](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L172-L176)ので、上の例では実行ファイルを直接指定しました。
 
 残りのripgrepとjqは`[tools]`に書いたので、dotfilesを展開した後に`mise bootstrap --only tools`で入れられます。
 CLIを入れる手順は普段のMac（macOS 27.2.1、arm64）でmise 2026.11.16を使って試しました。
@@ -134,7 +162,11 @@ Firefoxのように自動更新するcaskは、起動中には置き換えませ
 
 設定から行を削っても、インストール済みのformulaやcaskは残ります。
 formulaを削除するときは、まず`mise bootstrap packages prune --manager brew --dry-run`で候補を確認してください[^mac-native]。
-ほかの設定や依存関係で使っていなければ、Homebrewで入れたformulaも削除候補に入ります。
+Homebrewで入れたformulaも削除候補になります。
+[`prune`が見るのは](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L235-L244)、現在の設定と、miseが追跡している信頼済みの設定です。
+リンク済みのformulaのうち、どの設定にも宣言がなく、宣言済みのformulaやcaskが必要としないものが候補に入ります。
+Brewfileに書いてあるだけでは、削除候補から外れません。
+
 caskの削除候補は`--manager brew-cask`で別に確認できます。
 `--manager brew-cask`で`prune`を実行しても、Homebrewが管理するcaskは削除しません。
 
@@ -157,7 +189,8 @@ Mac App Storeから入れたいソフトウェアがあれば、[数値IDを指�
 通常のbootstrapは`packages`を`tools`より先に処理します。
 そのため、`mas`も`[tools]`で用意する場合は、初回だけ`mise bootstrap --only tools`で`mas`を先に入れてください。
 App Storeへのサインインや有料ソフトウェアの購入は別途必要です。
-Homebrewにcaskがないソフトウェアには、[配布元のURLとチェックサムを指定する`macos-app:`](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/macos-app.md)も使えます。
+Homebrewにcaskがないアプリケーションは、[`macos-app:`](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/macos-app.md#L53-L74)で配布元を直接指定して入れることもできます。
+その場合はバージョン、ダウンロードURL、SHA-256のチェックサム、アーカイブ内のアプリケーション名（`Example.app`など）を指定します。
 
 ### 一部のパッケージのみをmiseに移す
 
@@ -223,6 +256,19 @@ bashとzshのどちらでも、出力は`rg`の1行だけでした。
 Brewfileから行を削っても、インストール済みのパッケージは残ります。
 今回切り替えたのは、`mise exec`の中で使う`rg`だけです。
 
+次に、Brewfileに残したjqがmiseの`prune`で削除候補になるかどうかも確かめました。
+Homebrew 7.0.12が入ったVM（macOS 26.6.2、arm64）で、`brew "jq"`だけを書いたBrewfileを使って`brew bundle`を実行しました。
+使ったのはmise 2026.11.16とbashです。
+Brewfileはそのままにして、`[bootstrap.packages]`だけを変え、次のコマンドの出力を比べました。
+
+```shell
+mise bootstrap packages prune --manager brew --dry-run
+```
+
+`brew:openssl@3`だけを書いた場合、削除候補に`remove brew:jq@1.8.2`と出ました。
+`"brew:jq" = { os = "macos" }`を追加すると、候補からjqが消えました。
+どちらも`--dry-run`で確認しただけで、実際には削除していません。
+
 ### 設定ファイルをchezmoiに残す場合
 
 ripgrep本体をmiseに移しても、`~/.config/ripgrep/config`は引き続きchezmoiで配れます。
@@ -241,7 +287,8 @@ miseの`[env]`では、`RIPGREP_CONFIG_PATH`にchezmoiが配置したファイ�
 
 ここからは、設定ファイルの配置もmiseに任せます。
 mise専用のGitリポジトリなら、ルートに`config.toml`を置き、`mise bootstrap --adopt`で取り込みます。
-clone先がそのままmiseのグローバル設定になるので、どのディレクトリでも同じツールと設定を使えます。
+clone先がそのままmiseのグローバル設定になります。
+たとえば、普段使うCLIのバージョンをここで指定しておき、特定のプロジェクトだけ別のバージョンを`mise.toml`に書けます。
 
 チームの設定だけを適用するときや、変更履歴からファイルを復元するときは、使うリポジトリと操作が変わります。
 どのリポジトリでどのオプションを使うか、次の表にまとめました[^from]。
@@ -250,16 +297,24 @@ clone先がそのままmiseのグローバル設定になるので、どのデ�
 | --- | --- | --- |
 | **個人のグローバル設定**（今回の例）。ルートに`config.toml`を置く | `mise bootstrap --adopt <リポジトリ>` | グローバル設定のディレクトリ（通常は`~/.config/mise`）がGitの作業ツリーになり、`mise bootstrap --update`で更新できる |
 | dotfilesリポジトリの一部に置いた個人の設定 | `mise bootstrap --from <リポジトリ> --from-dir ~/.dotfiles --config-dir .config/mise` | `~/.config/mise`からclone先の`.config/mise`にリンクを張る。リポジトリ全体は`~/.dotfiles`に残る |
-| チームの端末に適用する`mise.toml`や設定ファイル | `mise bootstrap --from <リポジトリ>` | デフォルトでは`$MISE_DATA_DIR/bootstrap-repo`の作業ツリーを再利用する。個人のグローバル設定は置き換えず、そちらの設定も読み込む |
+| チームの端末に適用する`mise.toml`や設定ファイル | `mise bootstrap --from <リポジトリ>` | デフォルトでは`$MISE_DATA_DIR/bootstrap-repo`の作業ツリーを再利用する。個人のグローバル設定は置き換えず、チームの設定と個人の設定を両方読み込む |
 | 追跡中のdotfilesの変更履歴 | `mise bootstrap --adopt <リポジトリ>` | 履歴から対象のファイルを復元する。グローバル設定を丸ごと置き換える操作ではない。以後の同期は後述の`mise dotfiles sync`と`mise dotfiles pull`で行う |
+
+個人のグローバル設定も、dotfilesの変更履歴も、取り込むときのコマンドは同じ`mise bootstrap --adopt`です。
+では、miseはどうやって両者を見分けるのでしょうか。
+
+`mise dotfiles origin set`で履歴を共有すると、共有先のブランチに[`.mise-history/format.toml`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L42-L45)ができます。
+`--adopt`はこのファイルがあれば追跡中のファイルを復元し、なければグローバル設定として取り込みます。
 
 古い導入例に出てくる`mise bootstrap --from-git`は[2026.10.0で廃止になりました](https://github.com/jdx/mise/releases/tag/v2026.10.0)。
 その手順を今のコマンドで試すなら、名前の似た`--from`ではなく`--adopt`を使います。
 
 取り込むのは、自分で内容を確認したリポジトリだけにしてください。
 `--adopt`と`--from`のどちらでも、設定に従ってmiseがツールを入れたり、hookを実行したりします。
-`--dry-run`も例外ではありません。
-たとえば`[bootstrap.files]`に`exec()`を含むテンプレートがあれば、miseは内容を比較するためにそのコマンドを実行します[^plan]。
+`mise bootstrap`に`--dry-run`を付けると、ツールはインストールせず、hookも実行予定のコマンドを表示するだけです。
+ただし、`[bootstrap.files]`で`template = true`を指定したファイルは、手元のファイルと内容を比べるためにテンプレートを展開します。
+このテンプレートに`exec()`があれば、`--dry-run`でもそのコマンドを実行します。
+一方、`[dotfiles]`のテンプレートは`--dry-run`では展開しません[^plan]。
 
 個人のグローバル設定を`--adopt`で取り込めるのは、宛先が存在しない場合、空の場合、または同じoriginのGit作業ツリーがある場合です。
 普段の設定に影響しないよう、検証ではclone先と設定ファイルの配置先を一時ディレクトリに分けました。
@@ -445,7 +500,7 @@ mise dotfiles add --mode copy --source files/ripgreprc --no-apply --dry-run "$co
 mise dotfiles add --mode copy --source files/ripgreprc --no-apply "$config_dir/ripgrep/config"
 ```
 
-1回目は`--dry-run`なので、登録の予定だけを確認できます。
+1回目は`--dry-run`を付けて、登録予定の内容だけを確認します。
 2回目の実行で、miseは今使っているファイルを`files/ripgreprc`にコピーし、グローバル設定の`config.toml`に`[dotfiles]`の項目を追加しました。
 `--no-apply`を付けているので、登録した内容を元のファイルに書き戻すことはありません。
 今回は一時ディレクトリの絶対パスが配置先に入ったため、別のMacに持っていくには、先の例のように`{{ xdg_config_home }}`を使う指定に直します。
@@ -587,7 +642,7 @@ cat matches.txt
 ```
 
 結果はまだ`Mise`と`mise`の2行で、行番号は付きません。
-`mise bootstrap --only dotfiles`をもう一度実行しただけでは、Macにある作業ツリーをそのまま使います。
+`mise bootstrap --only dotfiles`をもう一度実行しても、miseはMacにある作業ツリーをそのまま使います。
 元のリポジトリに追加したコミットはまだ取り込んでいません。
 
 次は`--update`を付けます。
@@ -635,6 +690,19 @@ cat matches.txt
 
 もう一度`mise bootstrap --only dotfiles`を実行すると、miseはすべて配置済みと表示し、コピー先の更新時刻も変わりませんでした。
 Gitの更新後も検索結果が変わらないときは、`mise dotfiles diff`を使うと、コピー先にまだ反映していない変更が分かります。
+
+では、スクリプトから一度にコピー先まで更新したい場合はどうでしょうか。
+`mode = "copy"`の設定を1つだけ用意し、更新前の状態から`--yes`の有無で結果がどう変わるかを、別々の一時ディレクトリで試しました。
+
+```shell
+mise bootstrap --update --only dotfiles --yes </dev/null
+```
+
+bashとzshのどちらでも、`--yes`を付けないと先ほどと同じく終了コードは`1`で、コピー先には`--smart-case`だけが残りました。
+`--yes`を付けると終了コードは`0`になり、コピー先にも`--line-number`が加わりました。
+
+`--only dotfiles`で絞り込めるのは処理の種類で、ファイル名ではありません。
+差分を見てから1ファイルだけ上書きしたいときは、先ほどのように`mise dotfiles apply --yes`にファイル名を指定します。
 
 ここで更新したのは設定リポジトリです。
 パッケージのバージョンを上げたいときや、mise本体を更新したいときには別のオプションを使います[^update]。
@@ -845,7 +913,7 @@ Apple Silicon Macで必要なパッケージがmiseの対応範囲に収まれ�
 配置前に何が変わるかを見たいときは、`mise dotfiles diff`で確かめ、`mise dotfiles apply`にファイル名を渡して反映できます。
 設定リポジトリの変更を`--update`で取り込んだ後も、コピー先に反映できたかどうかを`mise dotfiles diff`で確認できます。
 
-[^tested]: この記事の検証日は2026年11月27日・28日、12月1日・2日です（日本時間）。
+[^tested]: この記事の検証日は2026年11月27日・28日、12月1日・2日・4日です（日本時間）。
 [^brew-packages]: mise 2026.11.14の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew.md)と[Homebrew casks](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew-cask.md)。
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
