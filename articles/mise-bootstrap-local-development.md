@@ -181,7 +181,23 @@ caskはインポートの対象外です。
 Homebrewでインストールしたcaskは、`brew-cask:`に書いてもHomebrewが更新・削除を担います。
 同じMacで管理元まで変えるなら、必要なデータをバックアップし、対象のcaskをHomebrewで個別に削除します。
 その後、`mise bootstrap packages apply brew-cask:firefox`のように、対象を指定してmiseで入れ直します。
-formulaは同じ`/opt/homebrew`を使うので、ディレクトリごと削除しないでください。
+
+一方、Homebrewとmiseは[同じ`/opt/homebrew`にformulaをインストールします](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L206-L216)。
+Homebrewで入れたformulaをmiseで更新したり、逆にmiseで入れたformulaをHomebrewで削除したりできます。
+移行の際に`/opt/homebrew`をディレクトリごと削除しないでください。
+
+Homebrew 7.0.12が入ったVM（macOS 26.6.2、arm64）で、両者を併用したときのリンク先とインストール状況を調べました。
+検証にはmise 2026.11.16とbashを使いました。
+
+| VMで試したこと | 結果 |
+| --- | --- |
+| Homebrewで入れたyqを`mise bootstrap packages upgrade brew:yq`で更新 | `brew list --versions yq`には4.54.2と4.54.3の両方が表示され、`/opt/homebrew/bin/yq`のリンク先は4.54.3に切り替わった |
+| `/opt/homebrew/bin/rg`に別のファイルへのリンクを作り、`mise bootstrap packages apply brew:ripgrep`を実行 | miseはリンクを上書きせず、終了コード1で停止した。この時点で依存先のpcre2はインストール済みだった |
+| 検証用のリンクを退避して同じ`apply`を再実行 | `rg --version`と`brew list --versions ripgrep`の両方で16.0.0を確認できた |
+| miseで入れたripgrepを`brew uninstall ripgrep`で削除 | `/opt/homebrew/bin/rg`のリンクが消え、`mise bootstrap packages status`でもripgrepが`missing`になった |
+
+このように、`apply`が途中で止まっても、実行前の状態に戻るとは限りません。
+リンクが競合したら、まずはエラーに出たパスのリンク先を確認してください。
 
 :::
 
@@ -265,9 +281,15 @@ Brewfileはそのままにして、`[bootstrap.packages]`だけを変え、次�
 mise bootstrap packages prune --manager brew --dry-run
 ```
 
-`brew:openssl@3`だけを書いた場合、削除候補に`remove brew:jq@1.8.2`と出ました。
-`"brew:jq" = { os = "macos" }`を追加すると、候補からjqが消えました。
-どちらも`--dry-run`で確認しただけで、実際には削除していません。
+`brew:openssl@3`だけを書いた場合、jqだけでなく、[jqが使うライブラリのoniguruma](https://formulae.brew.sh/formula/jq)も削除候補に入りました。
+
+```text
+remove brew:jq@1.8.2
+remove brew:oniguruma@6.9.10
+```
+
+`"brew:jq" = { os = "macos" }`を追加すると、onigurumaを個別に指定しなくても、両方とも候補から外れました。
+`prune`では候補の確認にとどめ、実際には削除していません。
 
 ### 設定ファイルをchezmoiに残す場合
 
@@ -607,6 +629,35 @@ miseは`~/.bash_profile`と`~/.zprofile`に、shimsを`PATH`に加える設定�
 bashのログインシェルは`~/.bashrc`を自動では読みません。
 `~/.bash_profile`から`~/.bashrc`を読み込んでいない場合、この設定で有効になるのはshimsだけです。
 
+では、shimsだけでも先ほどの`rg`は設定ファイルを読むのでしょうか。
+普段の起動ファイルを読み込まないbashとzshで、`mise activate`に`--shims`を付けた場合と付けない場合を比べました。
+どちらもmise 2026.11.14に`mise link`でripgrep 16.0.0を登録し、設定ファイルには`--smart-case`だけを書きました。
+
+自分のシェルでは、`mise doctor`で有効な設定を、`command -v rg`で実際に呼び出すコマンドの場所を確認できます。
+
+```shell
+mise doctor --json | jq -c '{activated,shims_on_path}'
+command -v rg
+printenv RIPGREP_CONFIG_PATH
+rg mise tools.txt | paste -sd, -
+```
+
+[`mise doctor`](https://github.com/jdx/mise/blob/v2026.11.14/docs/cli/doctor.md)の`activated`が`true`なら、シェルで`mise activate`が有効です。
+shimsのディレクトリが`PATH`にあれば、`shims_on_path`が`true`になります。
+最後の`paste`で検索結果をカンマ区切りの1行にまとめました。
+bashとzshで結果は同じでした。
+
+| 確認したこと | shimsだけを使う場合 | `mise activate`を使う場合 |
+| --- | --- | --- |
+| `activated` / `shims_on_path` | `false` / `true` | `true` / `false` |
+| `command -v rg`が指すもの | `shims/rg` | インストール先の`bin/rg` |
+| `printenv RIPGREP_CONFIG_PATH` | 出力なし | 設定ファイルのパス |
+| `rg`の検索結果 | `Mise,mise` | `Mise,mise` |
+
+shimsだけでも`rg`は設定ファイルを読みました。
+[shimが`rg`を起動するときに環境変数を渡す](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.md#L227-L245)ので、呼び出し元のシェルで`printenv`を実行しても値は出ません。
+一方、`mise activate`を使うと、シェルからも設定ファイルのパスを参照できます。
+
 Finderの`show_pathbar`はウィンドウにパスバーを表示する設定です。
 mise 2026.11.8から記述先が`[bootstrap.settings.macos.finder]`になりました[^finder]。
 2026.11.7以前のmiseはこの新しい書き方を読みません。
@@ -737,6 +788,7 @@ untracked
 `mode = "copy"`だけでは編集履歴も残りません。
 
 両方のMacでファイルを直接編集したいなら、`mode = "track"`でそのファイルの履歴を残せます。
+ここでは履歴用に別のリポジトリを用意しましたが、設定と履歴を同じリモートの別ブランチに置くこともできます。
 以下の例では、同じ箇所を別々に編集するとどちらの変更が手元に残るのかも確かめました。
 
 :::details dotfilesの履歴を共有し、競合を解消する手順（環境A・B）
@@ -881,6 +933,49 @@ miseには`encrypt = true`のファイルをageで暗号化してから履歴に
 
 :::
 
+:::details Gitのリモートを1つにまとめる場合（設定と履歴でブランチを分ける）
+
+[同じリモートを使う方法](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)も、mise 2026.11.14でbashとzshの両方から試しました。
+`main`にはグローバル設定の`config.toml`を置き、`mise-history`にはmiseが保存した`ripgreprc`の履歴を置きます。
+手元では、設定の作業ツリーとmiseが管理する履歴用のGitリポジトリは別々のままです。
+ブランチを分けても公開範囲は変わりません。
+過去に保存した内容も送るので、履歴の共有には非公開リポジトリを使ってください。
+
+検証用に環境AとBを作り直し、`SETUP_REPO`にローカルのbareリポジトリのパスを指定しました。
+先ほどと同じく、`main`に置いた`config.toml`の`[settings]`に`history.sync = "manual"`を指定します。
+まず、両方の環境でこの設定を取り込みます。
+
+```shell
+mise bootstrap --adopt "$SETUP_REPO" --only dotfiles
+```
+
+各環境の`conf.d/tracking.local.toml`に、先ほどの`[dotfiles]`と同じように`files`を追跡し、`*.log`を除外する設定を書きます。
+`files/`と`conf.d/*.local.toml`は`.gitignore`に追加し、`main`の管理対象から外しました。
+
+Aの`files`に`ripgreprc`と`test.log`を置き、`mise dotfiles save`を実行します。
+`mise dotfiles status`の`Local history`に表示されたパスを`LOCAL_HISTORY`に指定します。
+設定用の`main`と履歴には共通のコミットがないので、miseは両者を同期できません。
+そこで、先にGitで履歴用のブランチを作ってから、miseの同期先に指定します。
+
+```shell
+git --git-dir "$LOCAL_HISTORY" push "$SETUP_REPO" refs/heads/main:refs/heads/mise-history
+mise dotfiles origin set --branch mise-history --sync manual "$SETUP_REPO"
+```
+
+`refs/heads/main`は`LOCAL_HISTORY`にある履歴用リポジトリのブランチです。
+Bでは`?ref=`で復元元のブランチを指定します。
+
+```shell
+mise bootstrap --adopt "$SETUP_REPO?ref=mise-history" --only dotfiles
+```
+
+Bに`ripgreprc`が復元され、除外した`test.log`はありませんでした。
+その後、Aで`--line-number`を追加して`save`と`sync`を実行しました。
+Bでは`sync`の後もファイルは元のままで、`pull`を実行すると`--line-number`が加わりました。
+この間、`main`のコミットもAとBの`config.toml`も変わりませんでした。
+
+:::
+
 ## Mac全体の設定はどこに書くか
 
 ここまでの例では個人のCLIと設定ファイルを扱いましたが、bootstrapにはログインシェルやログイン時に起動する処理を設定する項目もあります。
@@ -913,7 +1008,7 @@ Apple Silicon Macで必要なパッケージがmiseの対応範囲に収まれ�
 配置前に何が変わるかを見たいときは、`mise dotfiles diff`で確かめ、`mise dotfiles apply`にファイル名を渡して反映できます。
 設定リポジトリの変更を`--update`で取り込んだ後も、コピー先に反映できたかどうかを`mise dotfiles diff`で確認できます。
 
-[^tested]: この記事の検証日は2026年11月27日・28日、12月1日・2日・4日です（日本時間）。
+[^tested]: この記事の検証日は2026年11月27日・28日、12月1日・2日・4日・5日です（日本時間）。
 [^brew-packages]: mise 2026.11.14の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew.md)と[Homebrew casks](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew-cask.md)。
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
