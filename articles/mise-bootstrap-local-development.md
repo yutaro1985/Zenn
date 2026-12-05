@@ -91,6 +91,9 @@ VMで`status`を実行すると、OpenSSLとFirefoxはどちらも`missing`で�
 miseとHomebrewのどちらにも記録がなければ、`/Applications/Firefox.app`があっても`missing`です。
 このまま上の設定で`apply`を実行すると、miseは警告を出してFirefoxを置き換えます。
 今のFirefoxを置き換えずにmiseで管理するには、`apply`の前に`"brew-cask:firefox" = { os = "macos", adopt = true }`と指定します[^existing-cask]。
+
+手動で入れたアプリケーションがあるMacでは、先に設定やデータをバックアップしてください。
+本体を置き換えると、[画面収録などの権限をmacOSで設定し直す場合があります](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L155-L162)。
 :::
 
 Firefoxが入っていないVMで`apply`を実行し、もう一度`status`を確認しました。
@@ -127,23 +130,36 @@ bashとzshの両方で上のコマンドを実行し、同じバージョンを�
 `command -v brew`の出力も空のままでした。
 このVMではHomebrew本体を入れずに、dotfilesリポジトリの設定からOpenSSLとFirefoxをインストールできました。
 
-:::details Firefoxがすでにある場合の検証結果（adoptの指定あり・なし）
+:::details adoptの指定で何が変わるか（手動で入れたアプリケーションの場合）
 
-普段のMacでは`apply`を実行せず、比較用にHomebrew 7.0.12が入った別のVMを用意しました。
+普段のMacでは`apply`を実行せず、Homebrew 7.0.12が入った別のVMを用意しました。
 検証環境はmacOS 26.6.2（arm64）、mise 2026.11.16、bashです。
-Mozillaが配布するFirefox 161.0を`/Applications`にコピーし、この状態のVMを複製しました。
 
-実行前はどちらも`missing`でした。
-それぞれのVMで`mise bootstrap packages apply`を実行し、`status`の表示と`Firefox.app`内の`Info.plist`にあるバージョンを比べました。
+自動更新の有無で違いがあるかを調べるため、Firefoxとパスワード管理アプリケーションのKeePassXCを使いました。
+Homebrewのcaskで`auto_updates: true`を指定しているのは、このうちFirefoxだけです。
+それぞれの配布元から入手したFirefox 161.0とKeePassXC 2.7.12を`/Applications`にコピーし、この状態のVMを複製しました。
+各VMでFirefoxの検証用プロファイルにブックマークを1件登録し、ホームページも変更しました。
 
-| `brew-cask:firefox`の設定 | 実行後の`status` | 実行後のFirefox本体 |
+最初はどちらのアプリケーションも`mise bootstrap packages status`で`missing`と表示されました。
+そこで、一方のVMでは`adopt`を指定せず、もう一方ではそれぞれのcaskに`adopt = true`を指定しました。
+次の表は`mise bootstrap packages apply`にcaskを1つずつ指定し、実行後のバージョンを各アプリケーションの`Info.plist`で確認した結果です。
+
+| 手動で入れたアプリケーション | `adopt`の指定なし | `adopt = true` |
 | --- | --- | --- |
-| `adopt`の指定なし | `161.0.1  installed (auto-updates)` | 警告が出て161.0.1に置き換わった |
-| `adopt = true` | `161.0.1  installed (auto-updates)` | 161.0のまま |
+| Firefox 161.0 | 警告が出て161.0.1に置き換わった | 161.0のままmiseで管理できた |
+| KeePassXC 2.7.12 | 警告が出て2.8.0に置き換わった | 内容が一致せず、終了コード1で停止した。2.7.12が残った |
 
-どちらも`status`の表示は同じですが、`adopt = true`を指定したときだけ元のFirefoxが残りました。
-別のバージョンでもそのまま引き継げたのは、Firefoxが自動更新するアプリケーションだからです。
-自動更新しないアプリケーションでは、ダウンロードしたものと手元のものが一致しないと、`adopt = true`を指定しても引き継げません[^existing-cask]。
+Firefoxの`status`はどちらも`161.0.1  installed (auto-updates)`でした。
+`status`の表示だけでは、アプリケーション本体を置き換えたかどうかは分かりません。
+一方、KeePassXCを引き継げなかったVMでは、`status`は`missing`のままで、実行ファイルのSHA-256も変わりませんでした。
+自動更新しないアプリケーションは、ダウンロードしたものと手元のものが一致しないと、`adopt = true`でも引き継げません[^existing-cask]。
+
+**アプリケーション本体を置き換えると、設定も消えるのか**
+
+Firefoxは[ブックマークや設定を本体とは別のプロファイルに保存します](https://support.mozilla.org/ja/kb/profiles-where-firefox-stores-user-data)。
+それぞれのVMで、`apply`の前と同じプロファイルを指定してFirefoxをヘッドレスモードで再起動しました。
+どちらも`places.sqlite`に登録したブックマークが1件残り、`prefs.js`のホームページ設定も元のままでした。
+今回確認したのはFirefoxのこの2項目だけです。
 
 :::
 
@@ -542,8 +558,10 @@ mise bootstrap --adopt "$LAB/origin" --only tools --dry-run
 
 初回はまだclone先がないので、dry-runには`git clone`の予定しか出ません。
 そこで、まず`--only tools`で設定リポジトリを取り込み、ツールを使えるようにします。
-この時点ではdotfilesを配置しません。
-再検証には前半のパッケージ管理の例で入れたripgrepを使いました。
+`--only tools`ではdotfilesを配置しません。
+
+前半の例とは別に、`rg`が入っていない環境で初回のインストールを試しました。
+macOS 26.6.2（arm64）のVMにmise 2026.11.14を用意し、bashとzshでそれぞれ空のインストール先とキャッシュを使いました。
 
 ```shell
 mise bootstrap --adopt "$LAB/origin" --only tools
@@ -554,14 +572,21 @@ mise exec -- rg --version | head -n 1
 ripgrep 16.0.0 (rev 669cb4c755)
 ```
 
+bashとzshのどちらでも、miseは`[tools]`に書いたripgrep 16.0.0をインストールしました。
+
 ### dotfilesの差分を見てから配置する
+
+`start_lab`で起動したシェルでは、`XDG_CONFIG_HOME`が検証用のディレクトリを指しています。
+一方、`XDG_CONFIG_HOME`が未設定のbashとzshで`"$XDG_CONFIG_HOME/ripgrep/config"`を展開すると、どちらも`/ripgrep/config`になりました。
+miseの配置先とそろえるため、次の例では`XDG_CONFIG_HOME`が未設定か空なら`$HOME/.config`を使います。
 
 `mise dotfiles status`で配置の状態を、`mise dotfiles diff`でこれから書き込む内容を確認します。
 検証環境には設定ファイルが1つしかないので、`status`の出力からその状態だけを抜き出します。
 
-```shell
+```bash
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
 mise dotfiles status --json | jq -r '.files[].state'
-mise dotfiles diff "$XDG_CONFIG_HOME/ripgrep/config" | sed -n '/^@@/,$p'
+mise dotfiles diff "$config_dir/ripgrep/config" | sed -n '/^@@/,$p'
 ```
 
 ```text
@@ -571,15 +596,22 @@ missing
 ```
 
 `missing`は配置先にファイルがないという意味です。
-追加する内容が意図したとおりなら、`mise dotfiles apply`に配置先を指定して、そのファイルだけをコピーします。
+差分を確認したら、`mise dotfiles apply`にコピー先を指定して、このファイルだけを配置します。
+
+普段のシェルで`apply`を実行すると、今使っている設定ファイルを上書きする可能性があります。
+次のコマンドは`start_lab`で起動した検証用のシェルで実行してください。
 
 ```shell
-mise dotfiles apply "$XDG_CONFIG_HOME/ripgrep/config"
+mise dotfiles apply "$config_dir/ripgrep/config"
 mise dotfiles status --json | jq -r '.files[].state'
-cat "$XDG_CONFIG_HOME/ripgrep/config"
+cat "$config_dir/ripgrep/config"
 ```
 
 `status`の結果は`applied`に変わり、コピー先を`cat`で読むと`--smart-case`の1行が入っていました。
+
+VMのbashとzshで、`XDG_CONFIG_HOME`の設定によってコピー先がどう変わるかも確認しました。
+どちらのシェルでも、設定した場合は`$XDG_CONFIG_HOME/ripgrep/config`、未設定の場合は`~/.config/ripgrep/config`にコピーされました。
+
 今回はファイルを置く前に差分を見るため、ツールの導入とdotfilesの配置を分けました。
 同じ設定をまとめて適用するなら、初回の`mise bootstrap --adopt`に`--only dotfiles,tools`を指定できます。
 
@@ -936,8 +968,14 @@ miseには`encrypt = true`のファイルをageで暗号化してから履歴に
 :::details Gitのリモートを1つにまとめる場合（設定と履歴でブランチを分ける）
 
 [同じリモートを使う方法](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)も、mise 2026.11.14でbashとzshの両方から試しました。
-`main`にはグローバル設定の`config.toml`を置き、`mise-history`にはmiseが保存した`ripgreprc`の履歴を置きます。
-手元では、設定の作業ツリーとmiseが管理する履歴用のGitリポジトリは別々のままです。
+リモートリポジトリを1つにまとめても、手元では設定と履歴を別々の場所に保存します。
+今回の検証では、リモートのブランチと手元の保存先は次のように対応しています。
+
+| 管理するもの | リモートのブランチ | 検証環境での保存先 |
+| --- | --- | --- |
+| `config.toml`などのグローバル設定 | `main` | `$XDG_CONFIG_HOME/mise`（作業ツリー） |
+| miseが保存した`ripgreprc`の変更履歴 | `mise-history` | `$XDG_STATE_HOME/mise/history/repo.git`（履歴用のbareリポジトリ） |
+
 ブランチを分けても公開範囲は変わりません。
 過去に保存した内容も送るので、履歴の共有には非公開リポジトリを使ってください。
 
@@ -964,6 +1002,8 @@ mise dotfiles origin set --branch mise-history --sync manual "$SETUP_REPO"
 
 `refs/heads/main`は`LOCAL_HISTORY`にある履歴用リポジトリのブランチです。
 Bでは`?ref=`で復元元のブランチを指定します。
+このとき、設定の作業ツリーは`main`のままです。
+`mise-history`には`.mise-history/format.toml`があるので、miseは[履歴用のリポジトリに変更履歴を取り込み、追跡中のファイルを復元します](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L142-L161)。
 
 ```shell
 mise bootstrap --adopt "$SETUP_REPO?ref=mise-history" --only dotfiles
@@ -989,9 +1029,11 @@ Bでは`sync`の後もファイルは元のままで、`pull`を実行すると`
 | ログインシェル | [`[bootstrap.user]`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/shell.md) | ユーザーのログインシェルを変える。起動したシェルでmiseを使えるようにする`[bootstrap.mise_shell_activate]`とは別 |
 | ログイン時などに起動する処理 | [`[bootstrap.macos.launchd.agents]`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/launchd.md) | ユーザーのLaunchAgentを配置して読み込む。Finderの設定が移った後も、こちらは`bootstrap.macos`の下に書く |
 
-今回の例では`experimental`は`false`でした。
-Finderの設定はmise本体が扱います。
-外部プラグインでアプリケーションを設定する[bootstrap settings plugins](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/settings-plugins.md)はexperimentalの別機能です。
+miseの実験的な機能を切り替える設定が`experimental`です。
+検証用のVMで`mise settings get experimental`を実行すると、`false`と表示されました。
+Finderの設定は[mise本体が扱う](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/settings-plugins.md#L57-L59)ため、`experimental`を有効にする必要はありません。
+一方、外部プラグインでアプリケーションを設定する[bootstrap settings plugins](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/settings-plugins.md#L6-L16)は実験的な機能です。
+こちらを使うには、`[settings]`に`experimental = true`を書くか、環境変数`MISE_EXPERIMENTAL`に`1`を指定します。
 
 ## まとめ
 
@@ -1008,7 +1050,7 @@ Apple Silicon Macで必要なパッケージがmiseの対応範囲に収まれ�
 配置前に何が変わるかを見たいときは、`mise dotfiles diff`で確かめ、`mise dotfiles apply`にファイル名を渡して反映できます。
 設定リポジトリの変更を`--update`で取り込んだ後も、コピー先に反映できたかどうかを`mise dotfiles diff`で確認できます。
 
-[^tested]: この記事の検証日は2026年11月27日・28日、12月1日・2日・4日・5日です（日本時間）。
+[^tested]: この記事の検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日です（日本時間）。
 [^brew-packages]: mise 2026.11.14の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew.md)と[Homebrew casks](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew-cask.md)。
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
