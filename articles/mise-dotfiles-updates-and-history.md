@@ -26,7 +26,147 @@ macOS付属のbash 3.2.57（`/bin/bash`）とzsh 5.9（`/bin/zsh`）の両方で
 一方、Homebrewとmiseを併用する場合の検証には、Apple Silicon Mac上に用意したmacOS 26.6.2（arm64）の仮想マシン（VM）を使いました。
 このVMではHomebrew 7.0.12と[mise 2026.11.16](https://github.com/jdx/mise/releases/tag/v2026.11.16)を使い、bashでコマンドを実行しています。
 
-### 設定ファイルの変更を手元で試すには
+パッケージの更新や削除は、Macにインストールしてあるツールやアプリケーションに影響します。
+この後の更新や削除を試す場合は、普段使っているMacとは別に検証環境を用意してください。
+
+設定ファイルの変更だけを試す場合は、「設定リポジトリの変更を手元のファイルに反映する」から始められます。
+
+## インストールしたパッケージを更新する
+
+miseでは、`config.toml`のどこにパッケージを書いたかによって更新方法が変わります。
+前編では、CLIのバージョンを`[tools]`に、Mac全体で使うライブラリやGUIアプリケーションを`[bootstrap.packages]`に書きました。
+次の例は前編で使った設定の抜粋です。
+
+```toml
+[tools]
+ripgrep = "16.0.0"
+jq = "1.8.2"
+
+[bootstrap.packages]
+"brew:openssl@3" = { os = "macos" }
+"brew-cask:firefox" = { os = "macos" }
+```
+
+### `[tools]`で管理しているCLIを更新する
+
+たとえば、jqを更新するには、`[tools]`に書いた`1.8.2`を使いたいバージョンに変更し、`mise install`を実行します。
+
+### Homebrewのパッケージを更新する
+
+Homebrewでは、CLIやライブラリなどのインストール定義をformula、GUIアプリケーションなどの定義をcaskと呼びます。
+Apple Silicon Macでは、Homebrew本体をインストールしなくても、対応するformulaやcaskをmiseで管理できます[^mac-native]。
+
+formulaやcaskの更新には`mise bootstrap packages upgrade`を使います。
+ただし、Firefoxのように自動更新するアプリケーションが起動中の場合、miseはそのアプリケーションを置き換えません[^existing-cask]。
+Homebrewでインストールしたcaskの更新には、引き続きHomebrewを使います。
+
+では、Homebrewで入れたformulaは、miseで更新できるのでしょうか。
+
+Homebrewとmiseは[同じ`/opt/homebrew`にformulaをインストールします](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L206-L216)。
+そこで、YAMLなどを扱うCLIのyqを使って試してみました。
+検証用のVMにHomebrewでyqをインストールし、miseで更新します。
+
+| VMで試したこと | 結果 |
+| --- | --- |
+| Homebrewで入れたyqを`mise bootstrap packages upgrade brew:yq`で更新 | `brew list --versions yq`には4.54.2と4.54.3の両方が表示され、`/opt/homebrew/bin/yq`のリンク先は4.54.3に切り替わった |
+
+更新後も古いバージョンは残っていましたが、コマンドのリンク先は新しいバージョンに切り替わりました。
+
+### `--update`と`--upgrade`、`--self-update`の使い分け
+
+設定リポジトリの変更を取り込みたいときは`mise bootstrap --update`を使います。
+パッケージやmise本体を更新したいときは、次のようにオプションを使い分けます[^update]。
+
+| 更新したいもの | コマンド | 実行するとどうなるか |
+| --- | --- | --- |
+| 設定リポジトリ | `mise bootstrap --update` | 設定リポジトリの新しいコミットを取り込む。`packages`や`[bootstrap.repos]`も適用する場合、miseはパッケージ情報を再取得したり、Gitリポジトリを更新したりする |
+| インストール済みのパッケージや開発ツール | `mise bootstrap --upgrade` | miseはパッケージの固定バージョンやツールの指定範囲に従って更新する。設定リポジトリの新しいコミットは取り込まない |
+| mise本体 | `mise bootstrap --self-update` | miseは自身を更新してから、再度bootstrapを実行する。Homebrewなどでmiseを入れた場合は、そのパッケージマネージャーで更新する |
+
+今回は`mise bootstrap --upgrade`と`mise bootstrap --self-update`は実行していません。
+
+## 不要になったパッケージを削除する
+
+`[bootstrap.packages]`から不要なパッケージの記述を消しても、インストール済みのformulaやcaskはMacに残ります。
+Macからも削除したい場合は、`mise bootstrap packages prune`を使います。
+ただし、Homebrewとmiseを併用している場合は、formulaとcaskで削除の対象が異なります。
+
+### formulaとcaskの削除候補を確認する
+
+miseはHomebrewでインストールしたformulaも削除候補に含めます。
+Brewfileに残したパッケージも例外ではありません。
+まずは`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください[^mac-native]。
+
+miseは[削除候補を選ぶ際に](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L235-L244)、現在の設定と、miseが追跡している信頼済みの設定ファイルを参照します。
+リンク済みのformulaのうち、次の両方に当てはまるものが削除候補になります。
+
+- どの設定ファイルにも、そのformulaをインストールする指定がない
+- 設定ファイルに書いたほかのformulaやcaskも、そのformulaに依存していない
+
+caskの削除候補を確認するには、`mise bootstrap packages prune --manager brew-cask --dry-run`を実行します。
+formulaの場合と違い、miseはHomebrewで管理しているcaskを削除しません。
+
+### Brewfileに残したパッケージも削除候補になるのか
+
+Homebrewには、インストールしたいパッケージをBrewfileに列挙して、`brew bundle`でまとめてインストールする方法があります。
+前編では、Brewfileに書いていたripgrepとjqのうち、ripgrepだけをmiseの`[tools]`に移しました。
+
+このとき、Homebrewで引き続き管理したいjqも、miseの`prune`で削除候補に入るのでしょうか。
+Homebrew 7.0.12を入れたVMで、Brewfileに`brew "jq"`だけを書いて`brew bundle`を実行しました。
+bashでmise 2026.11.16を使い、グローバル設定の`[bootstrap.packages]`に`brew:jq`を書いた場合と書かなかった場合で、次のコマンドの出力を比べました。
+
+```shell
+mise bootstrap packages prune --manager brew --dry-run
+```
+
+`brew:openssl@3`だけを書いた場合、jqだけでなく、[jqが使うライブラリのoniguruma](https://formulae.brew.sh/formula/jq)も削除候補に入りました。
+
+```text
+remove brew:jq@1.8.2
+remove brew:oniguruma@6.9.10
+```
+
+今度はグローバル設定の`[bootstrap.packages]`に`"brew:jq" = { os = "macos" }`を追加しました。
+onigurumaを個別に指定しなくても、jqとonigurumaの両方が削除候補から外れました。
+
+### 別のプロジェクトの`mise.toml`も削除候補の判定に使うのか
+
+次に、グローバル設定から`brew:jq`を外し、別のプロジェクトの`mise.toml`に同じ指定を書きました。
+このプロジェクトの外で、先ほどと同じ`prune --manager brew --dry-run`を実行しました。
+
+| 別のプロジェクトで試したこと | jqとonigurumaは削除候補に入ったか |
+| --- | --- |
+| `mise.toml`を作成しただけで、miseではまだ読み込んでいない | 両方とも入った |
+| `mise trust`で信頼し、`mise config ls`で設定を読み込んだ | 両方とも外れた |
+| `mise untrust`で信頼を取り消した | 両方とも入った |
+| もう一度信頼し、設定を読み込んだ | 両方とも外れた |
+
+信頼を取り消した後も、`mise config ls --tracked-configs`の一覧にはこの`mise.toml`が残っていました。
+一覧に載っていても、[miseは信頼を取り消したプロジェクトの設定を削除候補の判定には使いません](https://github.com/jdx/mise/blob/v2026.11.16/src/config/mod.rs#L1546-L1610)。
+
+今回はすべて`--dry-run`で確認しました。
+最後に`brew list --versions jq oniguruma`を実行すると、jq 1.8.2とoniguruma 6.9.10が残っていました。
+
+### Homebrewとmiseを併用する場合の注意点
+
+Homebrewでインストールしたformulaをmiseで更新できたので、今度は逆に、miseでインストールしたformulaをHomebrewで削除してみました。
+インストール先に同じ名前のリンクがあるときに、miseがどこまで処理を進めるかも確認しました。
+
+普段使っているMacでは試さず、先ほどと同じくHomebrew 7.0.12を入れた検証用のVMで確認しました。
+
+| VMで試したこと | 結果 |
+| --- | --- |
+| `/opt/homebrew/bin/rg`に別のファイルへのリンクを作り、`mise bootstrap packages apply brew:ripgrep`を実行 | miseはリンクを上書きせず、終了コード1で停止した。この時点で依存先のpcre2はインストール済みだった |
+| 検証用のリンクを退避して同じ`apply`を再実行 | `rg --version`と`brew list --versions ripgrep`の両方で16.0.0を確認できた |
+| miseで入れたripgrepを`brew uninstall ripgrep`で削除 | `/opt/homebrew/bin/rg`のリンクが消え、`mise bootstrap packages status`でもripgrepが`missing`になった |
+
+このように、`apply`が途中で止まっても、実行前の状態に戻るとは限りません。
+リンクが競合したら、まずはエラーに出たパスのリンク先を確認してください。
+移行の際に`/opt/homebrew`をディレクトリごと削除しないでください。
+
+## 設定リポジトリの変更を手元のファイルに反映する
+
+### 検証用のシェルと設定リポジトリを用意する
 
 元のMacと新しいMacの代わりに、1台のMacの一時ディレクトリに、設定リポジトリとそのclone先を用意します。
 以下の例では、`$LAB/origin`にある`files/ripgreprc`を、`mode = "copy"`で`$XDG_CONFIG_HOME/ripgrep/config`にコピーします。
@@ -39,8 +179,7 @@ origin/
 ```
 
 前編の検証環境を残しておく必要はありません。
-設定ファイルの変更を試すときに、次の2つの手順を上から実行してください。
-パッケージの更新・削除の検証には別のVMを使っているので、このシェルでは実行しないでください。
+次の手順で検証用のシェルを起動し、その中で設定リポジトリを用意してください。
 
 :::details macOSで検証環境を用意する手順（bash・zsh共通）
 
@@ -52,6 +191,9 @@ origin/
 
 次に、今開いているbashかzshで、以下の関数を定義します。
 `start_lab`は呼び出すたびに一時ディレクトリを作り、新しく起動するシェルにだけ検証用の設定を渡します。
+miseのshimにリンクを張って試したところ、検証用のシェルではmacOS付属のjqに切り替わりました。
+そこで、`mise which jq`で実行ファイルの場所を調べてからシェルを起動します。
+miseで管理していない場合は、`/usr/bin/which jq`の結果を使います。
 
 ```bash
 start_lab() (
@@ -59,7 +201,8 @@ start_lab() (
     lab=$(mktemp -d /private/tmp/mise-local-dev.XXXXXXXX)
     mkdir -p "$lab/bin" "$lab/origin/files" "$lab/new/check"
     ln -s "$(/usr/bin/which mise)" "$lab/bin/mise"
-    ln -s "$(/usr/bin/which jq)" "$lab/bin/jq"
+    jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq)
+    ln -s "$jq_bin" "$lab/bin/jq"
     cd "$lab"
     exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
@@ -81,8 +224,8 @@ start_lab() (
 1. `echo "$LAB"`で、検証用の一時ディレクトリの場所を確認します。
 2. `mise config ls`で、普段使っている設定ファイルが一覧に含まれていないことを確認します。
 
-Finderの設定やログインシェルは、検証用のシェルを起動しても普段の環境と共通です。
-そのため、以降の手順では`--only`で適用する項目を絞ります。
+検証用のシェルでも、`/opt/homebrew`や`/Applications`は普段使っているMacと共通です。
+ここでは`mise bootstrap packages upgrade`や`mise bootstrap packages prune`を実行しないでください。
 検証が終わったら`exit`で元のシェルに戻ります。
 
 :::
@@ -164,126 +307,6 @@ cat "$config_dir/ripgrep/config"
 コピー先のファイルを`cat`で表示すると、`--smart-case`の1行が入っていました。
 
 :::
-
-## インストールしたパッケージを更新する
-
-miseでは、`config.toml`のどこにパッケージを書いたかによって更新方法が変わります。
-前編では、CLIのバージョンを`[tools]`に、Mac全体で使うライブラリやGUIアプリケーションを`[bootstrap.packages]`に書きました。
-次の例は前編で使った設定の抜粋です。
-検証用の`$LAB/origin/config.toml`に追記する必要はありません。
-
-```toml
-[tools]
-ripgrep = "16.0.0"
-jq = "1.8.2"
-
-[bootstrap.packages]
-"brew:openssl@3" = { os = "macos" }
-"brew-cask:firefox" = { os = "macos" }
-```
-
-### `[tools]`で管理しているCLIを更新する
-
-たとえば、jqを更新するには、`[tools]`に書いた`1.8.2`を使いたいバージョンに変更し、`mise install`を実行します。
-
-### Homebrewのパッケージを更新する
-
-Homebrewでは、CLIやライブラリなどのインストール定義をformula、GUIアプリケーションなどの定義をcaskと呼びます。
-Apple Silicon Macでは、Homebrew本体をインストールしなくても、対応するformulaやcaskをmiseで管理できます[^mac-native]。
-
-formulaやcaskの更新には`mise bootstrap packages upgrade`を使います。
-ただし、Firefoxのように自動更新するアプリケーションが起動中の場合、miseはそのアプリケーションを置き換えません[^existing-cask]。
-Homebrewでインストールしたcaskの更新には、引き続きHomebrewを使います。
-
-では、Homebrewで入れたformulaは、miseで更新できるのでしょうか。
-一方、Homebrewとmiseは[同じ`/opt/homebrew`にformulaをインストールします](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L206-L216)。
-検証用のVMで、YAMLなどを扱うCLIのyqをHomebrewでインストールしてから、miseで更新してみました。
-
-| VMで試したこと | 結果 |
-| --- | --- |
-| Homebrewで入れたyqを`mise bootstrap packages upgrade brew:yq`で更新 | `brew list --versions yq`には4.54.2と4.54.3の両方が表示され、`/opt/homebrew/bin/yq`のリンク先は4.54.3に切り替わった |
-
-更新後も古いバージョンは残っていましたが、コマンドのリンク先は新しいバージョンに切り替わりました。
-
-### `--update`と`--upgrade`、`--self-update`の使い分け
-
-設定リポジトリの変更を取り込みたいときは`mise bootstrap --update`を使います。
-パッケージやmise本体を更新したいときは、次のようにオプションを使い分けます[^update]。
-
-| 更新したいもの | コマンド | 実行するとどうなるか |
-| --- | --- | --- |
-| 設定リポジトリ | `mise bootstrap --update` | 設定リポジトリの新しいコミットを取り込む。`packages`や`[bootstrap.repos]`も適用する場合、miseはパッケージ情報を再取得したり、Gitリポジトリを更新したりする |
-| インストール済みのパッケージや開発ツール | `mise bootstrap --upgrade` | miseはパッケージの固定バージョンやツールの指定範囲に従って更新する。設定リポジトリの新しいコミットは取り込まない |
-| mise本体 | `mise bootstrap --self-update` | miseは自身を更新してから、再度bootstrapを実行する。Homebrewなどでmiseを入れた場合は、そのパッケージマネージャーで更新する |
-
-今回は`mise bootstrap --upgrade`と`mise bootstrap --self-update`は実行していません。
-
-## 不要になったパッケージを削除する
-
-`[bootstrap.packages]`から不要なパッケージの記述を消しても、インストール済みのformulaやcaskはMacに残ります。
-Macからも削除したい場合は、`mise bootstrap packages prune`を使います。
-ただし、Homebrewとmiseを併用している場合は、formulaとcaskで削除の対象が異なります。
-
-### formulaとcaskの削除候補を確認する
-
-miseはHomebrewでインストールしたformulaも削除候補に含めます。
-Brewfileに残したパッケージも例外ではありません。
-まずは`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください[^mac-native]。
-
-miseは[削除候補を選ぶ際に](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L235-L244)、現在の設定と、miseが追跡している信頼済みの設定ファイルを参照します。
-リンク済みのformulaのうち、次の両方に当てはまるものが削除候補になります。
-
-- どの設定ファイルにも、そのformulaをインストールする指定がない
-- 設定ファイルに書いたほかのformulaやcaskも、そのformulaに依存していない
-
-caskの削除候補を確認するには、`mise bootstrap packages prune --manager brew-cask --dry-run`を実行します。
-formulaの場合と違い、miseはHomebrewで管理しているcaskを削除しません。
-
-### Brewfileに残したパッケージも削除候補になるのか
-
-Homebrewには、インストールしたいパッケージをBrewfileに列挙して、`brew bundle`でまとめてインストールする方法があります。
-前編では、Brewfileに書いていたripgrepとjqのうち、ripgrepだけをmiseの`[tools]`に移しました。
-
-このとき、Homebrewで引き続き管理したいjqも、miseの`prune`で削除候補に入るのでしょうか。
-Homebrew 7.0.12を入れたVMで、Brewfileに`brew "jq"`だけを書いて`brew bundle`を実行しました。
-続いて、bashでmise 2026.11.16を使い、`[bootstrap.packages]`の内容だけを変えて次のコマンドの出力を比べました。
-
-```shell
-mise bootstrap packages prune --manager brew --dry-run
-```
-
-`brew:openssl@3`だけを書いた場合、jqだけでなく、[jqが使うライブラリのoniguruma](https://formulae.brew.sh/formula/jq)も削除候補に入りました。
-
-```text
-remove brew:jq@1.8.2
-remove brew:oniguruma@6.9.10
-```
-
-今度は`[bootstrap.packages]`に`"brew:jq" = { os = "macos" }`を追加しました。
-onigurumaを個別に指定しなくても、jqとonigurumaの両方が削除候補から外れました。
-今回は`--dry-run`で候補を確認しただけで、パッケージは削除していません。
-
-### Homebrewとmiseを併用する場合の注意点
-
-Homebrewでインストールしたformulaをmiseで更新できたので、今度は逆に、miseでインストールしたformulaをHomebrewで削除してみました。
-インストール先に同じ名前のリンクがあるときに、miseがどこまで処理を進めるかも確認しました。
-
-普段使っているMacでは試さず、先ほどと同じくHomebrew 7.0.12を入れた検証用のVMで確認しました。
-
-| VMで試したこと | 結果 |
-| --- | --- |
-| `/opt/homebrew/bin/rg`に別のファイルへのリンクを作り、`mise bootstrap packages apply brew:ripgrep`を実行 | miseはリンクを上書きせず、終了コード1で停止した。この時点で依存先のpcre2はインストール済みだった |
-| 検証用のリンクを退避して同じ`apply`を再実行 | `rg --version`と`brew list --versions ripgrep`の両方で16.0.0を確認できた |
-| miseで入れたripgrepを`brew uninstall ripgrep`で削除 | `/opt/homebrew/bin/rg`のリンクが消え、`mise bootstrap packages status`でもripgrepが`missing`になった |
-
-このように、`apply`が途中で止まっても、実行前の状態に戻るとは限りません。
-リンクが競合したら、まずはエラーに出たパスのリンク先を確認してください。
-移行の際に`/opt/homebrew`をディレクトリごと削除しないでください。
-
-## 設定リポジトリの変更を手元のファイルに反映する
-
-ここからは、検証用のシェルで設定ファイルを変更してみます。
-冒頭の「設定ファイルの変更を手元で試すには」で用意したリポジトリを使います。
 
 ### 変更前の検索結果を確認する
 
@@ -418,8 +441,20 @@ bashとzshのどちらでも、`--yes`を付けずに実行すると、先ほど
 
 ## dotfilesの変更履歴を管理する
 
-ここまでは、元のリポジトリで編集した設定ファイルを別のMacにコピーする例を紹介しました。
-では、コピー先でファイルを編集した場合、その変更を元のMacにも反映できるのでしょうか。
+Brewfileでインストールするパッケージをそろえても、`rg`の検索オプションまでは引き継げません。
+そこで、ここまでは設定リポジトリで編集したファイルを別のMacにコピーしてきました。
+
+では、コピー先で検索オプションを変更したくなったらどうでしょうか。
+どのファイルを編集し、もう一方のMacにどう反映するかを、管理方法ごとに比べてみます。
+
+| 管理方法 | どのファイルを編集するか | 別のMacに変更を反映するには |
+| --- | --- | --- |
+| Gitで管理 | リポジトリ内のファイル | 変更をcommitしてpushし、別のMacでpullする |
+| `mode = "copy"`で配置 | 設定リポジトリ内のコピー元 | Gitで変更を共有し、別のMacで`mise dotfiles apply`を実行する |
+| `mode = "track"`で履歴を管理 | miseで追跡している手元のファイル | 編集したMacで`mise dotfiles save`と`mise dotfiles sync`を実行し、別のMacで`mise dotfiles sync`と`mise dotfiles pull`を実行する |
+
+たとえば、`rg`が読み込む設定ファイルを直接編集したとします。
+このファイルを`track`で追跡しておけば、編集するたびに設定リポジトリへコピーし直す必要はありません。
 
 ### 設定ファイルの配置と変更履歴の追跡の違い
 
@@ -445,11 +480,17 @@ untracked
 
 ここでは2台のMacの代わりに、同じMac上に環境AとBを用意しました。
 環境ごとに設定、データ、キャッシュ、状態の保存先を分けています。
-まず、`start_lab`で起動したbashかzshで次のコマンドを実行します。
 
-ここからは、コピー元にあたる`files/ripgreprc`を環境AとBに用意して、直接編集します。
+両方の環境で`files/ripgreprc`を直接編集するので、今回はこのファイルを追跡します。
 先ほどのコピー先をそのまま追跡する例ではありません。
-`files`ディレクトリにログファイルも置いて、履歴から除外できるか試してみます。
+同じディレクトリに置いたログファイルを履歴から除外できるかも試してみます。
+
+履歴の共有には、設定リポジトリとは別のGitリポジトリを使います。
+今回はGitHubなどにリポジトリを用意する代わりに、`git init --bare`で手元に`history.git`を作ります。
+通常のGitリポジトリと違い、bareリポジトリにはファイルを編集するための作業ツリーがありません。
+今回はAとBの手元でファイルを編集し、`history.git`は履歴の受け渡しにだけ使います。
+
+`start_lab`で起動したbashかzshで次のコマンドを実行します。
 
 ```bash
 cd "$LAB"
@@ -474,7 +515,6 @@ printf '%s\n' 'example log' > "$XDG_CONFIG_HOME/mise/files/test.log"
 ```
 
 環境AとBの両方で、miseが各環境の`files`ディレクトリを追跡し、`*.log`を履歴から除外するように設定しました。
-履歴の共有には、設定リポジトリとは別に作ったローカルのbareリポジトリ（`history.git`）を使います。
 今回は自動保存用のサービスを使わずに、変更履歴の保存、同期、手元のファイルへの反映をそれぞれ手動で行います。
 
 ### 履歴に残すファイルを確認する
@@ -605,10 +645,10 @@ cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 `pull`を実行すると、Bで直接編集していた`files/ripgreprc`が更新されました。
 前半の例のように、このファイルを`mode = "copy"`で別の場所にも配置している場合は、続けて`mise dotfiles apply`を実行し、コピー先にも変更を反映します[^sync]。
 
-### 設定と履歴を同じGitリポジトリで管理する
+### 応用：設定と履歴を同じGitリポジトリで管理する
 
-次に、[設定と履歴に同じリモートリポジトリを使う方法](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)も、mise 2026.11.14で試しました。
-bashとzshの両方で、設定と履歴を次のように別々のブランチで管理し、手元の保存先も分けました。
+リポジトリを増やしたくない場合は、[設定と履歴を別々のブランチで管理できます](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)。
+ここからは、mise 2026.11.14を使ってbashとzshで試した例を紹介します。
 
 | 管理するもの | リモートのブランチ | 検証環境での保存先 |
 | --- | --- | --- |
@@ -630,18 +670,39 @@ mise bootstrap --adopt "$SETUP_REPO" --only dotfiles
 各環境の`conf.d/tracking.local.toml`に、先ほどと同じく`files`を追跡し、`*.log`を除外する設定を書きます。
 `main`でこれらを管理しないように、`files/`と`conf.d/*.local.toml`を`.gitignore`に追加しました。
 
-Aの`files`に`ripgreprc`と`test.log`を置き、`mise dotfiles save`を実行します。
-`mise dotfiles status`の`Local history`に表示されたパスを`LOCAL_HISTORY`に指定します。
-設定用の`main`と履歴には共通のコミットがないので、miseは両者を同期できません。
-そこで、先にGitで履歴用のブランチを作ってから、miseの同期先に指定します。
+まずは環境Aの`files`に`ripgreprc`と`test.log`を置き、変更を保存します。
+続いて、`mise dotfiles status`で手元の履歴の保存先を確認します。
+
+```shell
+mise dotfiles save
+mise dotfiles status | sed -n '/Local history:/p'
+```
+
+検証用の一時ディレクトリを`$LAB`に置き換えると、次のように表示されました。
+
+```text
+  Local history: $LAB/hist-a/state/mise/history/repo.git
+```
+
+ここで表示されたパスを`LOCAL_HISTORY`に代入します。
+bashとzshでは、`--json`を付けて同じパスを取り出せます。
+
+```bash
+LOCAL_HISTORY=$(mise dotfiles status --json | jq -er '.history.history_repo')
+git --git-dir "$LOCAL_HISTORY" rev-parse --is-bare-repository
+```
+
+どちらのシェルでも`true`と表示され、履歴の保存先がbareリポジトリだと確認できました。
+
+設定用の`main`と手元の履歴には共通のコミットがありません。
+そこで、初回だけGitで手元の履歴を`mise-history`ブランチにpushし、以降はこのブランチをmiseの同期先にします。
 
 ```shell
 git --git-dir "$LOCAL_HISTORY" push "$SETUP_REPO" refs/heads/main:refs/heads/mise-history
 mise dotfiles origin set --branch mise-history --sync manual "$SETUP_REPO"
 ```
 
-`refs/heads/main`は、`LOCAL_HISTORY`で指定した履歴用のリポジトリの`main`ブランチを指します。
-上のコマンドで、その内容をリモートの`mise-history`ブランチにpushしました。
+`git --git-dir`で手元の履歴用リポジトリを指定したので、`refs/heads/main`はそのリポジトリの`main`を指します。
 
 Bでは、設定用の作業ツリーを`main`のままにして、`?ref=`で復元元のブランチを指定します。
 `mise-history`には`.mise-history/format.toml`があるので、miseは[履歴用のリポジトリに変更履歴を取り込み、追跡中のファイルを復元します](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L142-L161)。

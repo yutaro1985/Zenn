@@ -83,7 +83,7 @@ jq = "1.8.2"
 
 `brew:`や`brew-cask:`と書いていますが、miseは`brew`コマンドを実行せずに、Homebrewのパッケージ定義や配布物を使います。
 Apple Silicon Macでは、miseがformulaを`/opt/homebrew`に、Firefoxを`/Applications`に配置します。
-Homebrew本体は不要ですが、`/opt/homebrew`を新しく作るには`sudo`が必要です。
+`/opt/homebrew`がまだなければ、miseはこのディレクトリを作るときに`sudo`を使います。
 Intel Macでは`brew:`を使えません。
 また、`brew services`で起動していたサービスを使うには、起動方法を別に用意します[^mac-native]。
 
@@ -91,7 +91,8 @@ Intel Macでは`brew:`を使えません。
 
 パッケージのインストールだけでなく、設定ファイルの配置もmiseで行うことができます。
 同じ`config.toml`に、ripgrepの設定ファイルをどこに置くかも書いておきます。
-今回は`~/.config/ripgrep/config`からリポジトリ内の`.config/ripgrep/config`にシンボリックリンクを張ります。
+今回はリポジトリ内の`.config/ripgrep/config`にシンボリックリンクを張ります。
+`XDG_CONFIG_HOME`を設定していないMacでは、リンクを`~/.config/ripgrep/config`に作ります。
 
 ```toml
 [env]
@@ -163,7 +164,7 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 
 | リポジトリに置くもの | 初回の操作 | Macに残るものと更新方法 |
 | --- | --- | --- |
-| dotfilesリポジトリの一部に置いた個人の設定 | `mise bootstrap --from <リポジトリ> --from-dir ~/.dotfiles --config-dir .config/mise` | `~/.config/mise`からclone先の`.config/mise`にリンクを張る。リポジトリ全体は`~/.dotfiles`に残る |
+| dotfilesリポジトリの一部に置いた個人の設定 | `mise bootstrap --from <リポジトリ> --from-dir ~/.dotfiles --config-dir .config/mise` | グローバル設定のディレクトリ（通常は`~/.config/mise`）からclone先の`.config/mise`にリンクを張る。リポジトリ全体は`~/.dotfiles`に残る |
 | 個人のグローバル設定。ルートに`config.toml`を置く | `mise bootstrap --adopt <リポジトリ>` | グローバル設定のディレクトリ（通常は`~/.config/mise`）がGitの作業ツリーになり、`mise bootstrap --update`で更新できる |
 | チームの端末に適用する`mise.toml`や設定ファイル | `mise bootstrap --from <リポジトリ>` | デフォルトでは`$MISE_DATA_DIR/bootstrap-repo`の作業ツリーを再利用する。個人のグローバル設定は置き換えず、チームの設定と個人の設定を両方読み込む |
 
@@ -188,14 +189,15 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 `DOTFILES_REPO`には自分のリポジトリのURLを指定します。
 今回は同じ構成のGitリポジトリを手元に用意し、URLの代わりにそのパスを指定しました。
 
-以下は`~/.dotfiles`がまだなく、`~/.config/mise`も存在しないか空のMacで実行する例です。
-`--only dotfiles`を指定すると、miseは設定ファイルを配置します。
-すでに設定がある場合は、リンクを張る場所に手元のファイルがないかも確認してください。
+以下は`~/.dotfiles`がまだなく、miseのグローバル設定のディレクトリも存在しないか空のMacで実行する例です。
+`XDG_CONFIG_HOME`を設定している場合はその下の`mise`を、未設定の場合は`~/.config/mise`を確認してください。
+`--only dotfiles`で設定ファイルを配置する前に、リンクを張る場所に手元のファイルがないかも確認しておきます。
 
-```shell
+```bash
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
 mise bootstrap --from "$DOTFILES_REPO" --from-dir ~/.dotfiles --config-dir .config/mise --only dotfiles
 mise config get --global tools.ripgrep
-cat ~/.config/ripgrep/config
+cat "$config_dir/ripgrep/config"
 ```
 
 ```text
@@ -206,10 +208,11 @@ cat ~/.config/ripgrep/config
 1行目から、miseが`config.toml`に書いたripgrepのバージョン（`16.0.0`）を読み込んだことが分かります。
 2行目には、リンク先のファイルに書いた`--smart-case`が表示されました。
 
-bashとzshの両方で、次の2つのリンク先を確認しました。
+VMのbashとzshで`XDG_CONFIG_HOME`を指定した場合と指定しなかった場合を試しました。
+どちらのシェルでも、`$config_dir`の下に次の2つのリンクができました。
 
-- miseのグローバル設定：clone先の`.config/mise`
-- ripgrepの設定ファイル：同じリポジトリの`.config/ripgrep/config`
+- `mise`：clone先の`.config/mise`
+- `ripgrep/config`：同じリポジトリの`.config/ripgrep/config`
 
 一方、同じリポジトリにある`.zshrc`は`[dotfiles]`に書いていないため、miseはホームディレクトリに配置しませんでした。
 
@@ -244,7 +247,11 @@ miseとHomebrewのどちらにも記録がなければ、`/Applications/Firefox.
 この`adopt`は、mise専用のリポジトリを取り込む`--adopt`とは別の設定です。
 アプリケーションごとの違いについては、後述の「手動で入れたアプリケーションを引き継ぐ」で紹介します。
 
-今回はFirefoxが入っていないVMを使うので、`adopt`は指定せずに`apply`を実行しました。
+今回のVMにはFirefoxが入っていないので、`adopt`は指定しませんでした。
+
+`/opt/homebrew`は事前に作っておく必要はありません。
+miseが[`sudo`を使ってディレクトリを作成し、所有者を変更します](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L42-L46)。
+`mise bootstrap packages apply`自体には`sudo`を付けず、普段使うユーザーで実行します。
 
 ```shell
 mise bootstrap packages apply
@@ -271,12 +278,22 @@ OpenSSL 3.5.9 29 Sep 2026 (Library: OpenSSL 3.5.9 29 Sep 2026)
 Mozilla Firefox 161.0
 ```
 
-インストールはzshで1回だけ行いました。
+初回の検証ではzshで1回だけインストールしました。
 その後、bashとzshで上のコマンドを実行したところ、どちらのシェルでも同じバージョンが表示されました。
 このOpenSSLでSHA-256も計算できました。
 インストール後に`/opt/homebrew`を確認すると、ディレクトリはできていましたが、`/opt/homebrew/bin/brew`はありませんでした。
 `command -v brew`の出力も空のままでした。
 Homebrew本体を入れずに、dotfilesリポジトリの設定からOpenSSLとFirefoxをインストールできました。
+
+### どのタイミングでパスワードを求められるのか
+
+Homebrewが入っていない別のVMで、`sudo`の実行にパスワードが必要な状態にして試しました。
+`apply --dry-run`では、`sudo mkdir`と`sudo chown`が実行予定に表示されただけで、`/opt/homebrew`はできませんでした。
+
+zshで`apply`を実行し、OpenSSLのインストールに同意すると、`/opt/homebrew`を作る直前に`Password:`と表示されました。
+パスワードを入力すると、miseは`/opt/homebrew`の所有者を実行ユーザーに変更し、OpenSSL 3.5.10とFirefox 161.0.1をインストールしました。
+その後、`sudo -k`で直前の認証を無効にして、もう一度`apply`を実行しました。
+今度はどちらもインストール済みで、パスワードを入力する必要はありませんでした。
 
 ### `[tools]`と`brew:`でインストールしたコマンドの実行方法
 
@@ -333,6 +350,9 @@ macOS 27.2.1（arm64）付属のbash 3.2.57（`/bin/bash`）とzsh 5.9（`/bin/z
 
 次に、今開いているbashかzshで、以下の関数を定義します。
 `start_lab`は呼び出すたびに一時ディレクトリを作り、新しく起動するシェルにだけ検証用の設定を渡します。
+miseのshimにリンクを張って試したところ、検証用のシェルではmacOS付属のjqに切り替わりました。
+そこで、`mise which jq`で実行ファイルの場所を調べてからシェルを起動します。
+miseで管理していない場合は、`/usr/bin/which jq`の結果を使います。
 
 ```bash
 start_lab() (
@@ -340,7 +360,8 @@ start_lab() (
     lab=$(mktemp -d /private/tmp/mise-local-dev.XXXXXXXX)
     mkdir -p "$lab/bin" "$lab/origin/files" "$lab/new/check"
     ln -s "$(/usr/bin/which mise)" "$lab/bin/mise"
-    ln -s "$(/usr/bin/which jq)" "$lab/bin/jq"
+    jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq)
+    ln -s "$jq_bin" "$lab/bin/jq"
     cd "$lab"
     exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
@@ -505,7 +526,8 @@ mise
 ## シェルやFinderの設定もmiseで管理する
 
 先ほどの`config.toml`には、シェルの起動時にmiseを有効にする設定と、Finderにパスバーを表示する設定も書きました。
-ここからは検証用のシェルのまま、`--dry-run`で変更内容を確認します。
+検証用のシェルでも、起動ファイルとFinderの設定は普段使っているMacと共通です。
+そこで、手元では`--dry-run`で変更内容を確認し、実際の適用にはVMを使いました。
 
 ### bashとzshの起動ファイルに何を追記するか
 
@@ -534,6 +556,17 @@ defaults write com.apple.finder ShowPathbar -bool true
 miseは`~/.bash_profile`と`~/.zprofile`に、shimsを`PATH`に加える設定を書き込みます。
 一方、`~/.bashrc`と`~/.zshrc`には、シェルの環境変数も切り替えるために`mise activate`の設定を書き込みます[^shell]。
 
+実際に起動ファイルがどう変わるか、VMのmise 2026.11.14で試しました。
+次のコマンドは`start_lab`で起動したシェルでも普段のMacの設定を変更するので、VM内で実行します。
+
+```shell
+mise bootstrap --only mise-shell-activate,macos-defaults
+```
+
+4つの起動ファイルにそれぞれ設定が加わり、もう一度実行してもファイルの内容は変わりませんでした。
+bashとzshをそれぞれ対話シェルとして新しく起動し、`mise doctor --json`を実行しました。
+どちらも`activated`は`true`でした。
+
 ただし、ログインシェルとして起動したbashは、`~/.bashrc`を自動では読み込みません。
 `~/.bash_profile`から`~/.bashrc`を読み込むようにしていなければ、shimsだけが有効になります。
 
@@ -544,6 +577,17 @@ miseは`~/.bash_profile`と`~/.zprofile`に、shimsを`PATH`に加える設定�
 この設定では対話シェルならmiseをactivateし、それ以外ではshimsを使います[^shell]。
 
 :::
+
+### `.zshrc`をdotfilesで管理している場合
+
+では、`[dotfiles]`で`.zshrc`を配置するときにも、miseは`mise activate`の行を追記するのでしょうか。
+VMで`zsh = true`のまま、`mise bootstrap --only dotfiles,mise-shell-activate`を実行して比べました。
+
+- `mode = "copy"`でファイル全体を配置すると、`~/.zshrc`の内容はコピー元と同じで、追記はありませんでした。
+- `mode = "track"`で履歴だけを管理すると、元の内容に加えて`eval "$(mise activate zsh)"`が入りました。
+  もう一度実行しても、この行は増えませんでした。
+
+`.zshrc`全体を[dotfilesで配置する場合](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/shell.md#L150-L177)は、必要な起動設定もリポジトリ側の`.zshrc`に書いておきます。
 
 ### shimsだけでもCLIは設定ファイルを読み込むか
 
@@ -584,8 +628,16 @@ shimsだけを使った場合、`printenv`で`RIPGREP_CONFIG_PATH`を確認し�
 mise 2026.11.8からは、`[bootstrap.settings.macos.finder]`に`show_pathbar = true`と書きます[^finder]。
 mise 2026.11.7以前はこの書き方に対応していないので、複数のMacで設定を共有する場合は、各Macでmiseのバージョンを確認してください。
 
-シェルの起動ファイルに設定を追記したり、Finderの設定を変えるたびに`defaults write`を実行したりする代わりに、設定リポジトリに変更内容をまとめておけます。
-今回は`--dry-run`で変更内容を確認するにとどめ、起動ファイルもFinderの設定も変更していません。
+VMではあらかじめ`ShowPathbar`を`false`にしてから、シェルの起動設定と一緒にFinderの設定を適用しました。
+次のコマンドで適用前後の設定値を確認しました。
+
+```shell
+defaults read com.apple.finder ShowPathbar
+```
+
+適用前は`0`、適用後は`1`でした。
+再度適用すると、miseは`1 value(s) already set`と表示し、Finderを再起動した後も値は`1`のままでした。
+今回は設定値の変更までを確認し、Finderの画面上での表示は確認していません。
 
 ### ログインシェルやログイン時に起動する処理を設定する
 
@@ -677,8 +729,11 @@ bashとzshのどちらでも、出力は`rg`の1行だけでした。
 Brewfileから`brew "ripgrep"`を削除しても、Homebrewで入れたripgrepは残っています。
 `mise exec`で`rg`を実行するときだけ、miseで入れたripgrepを使うようになりました。
 
-なお、Homebrewで入れたパッケージがmiseの削除候補に含まれることがあります。
-後編では、Brewfileに残したjqがどんな条件で削除候補になるかを確認します。
+ただし、Brewfileにjqを残しただけでは、`mise bootstrap packages prune`で削除候補に入ることがあります。
+miseはリンク済みのformulaのうち、`[bootstrap.packages]`に指定がなく、ほかの指定済みパッケージも依存していないものを削除候補にします。
+
+実際に`mise bootstrap packages prune --manager brew --dry-run`で確認すると、jqとその依存先のonigurumaが候補に入りました。
+後編では、別のプロジェクトの`mise.toml`に`brew:jq`を書いた場合も含めて、削除候補がどう変わるかを紹介します。
 
 Homebrewでインストールしたパッケージをmiseで管理したい場合、formulaとcaskでは移行の手順が異なります。
 
