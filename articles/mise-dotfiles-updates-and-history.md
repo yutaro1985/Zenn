@@ -1,0 +1,683 @@
+---
+title: "miseでMacの開発環境を更新し、dotfilesの変更履歴を管理する"
+emoji: "🗂️"
+type: "tech"
+topics: ["mise", "macos", "dotfiles", "bash", "zsh"]
+published: false
+---
+
+## はじめに
+
+前編の「mise bootstrapとdotfilesでMacの開発環境を一元管理する」では、dotfilesリポジトリにmiseの設定も置いて、新しいMacにツールや設定ファイルを用意しました。
+
+セットアップ後に、普段使うコマンドのオプションを変更したくなったとします。
+元のリポジトリに変更をpushしても、別のMacにコピーした設定ファイルはそのままです。
+逆に、コピー先のファイルを直接編集した場合は、どうすれば元のMacにも変更を反映できるのでしょうか。
+
+今回は、インストールしたパッケージの更新と削除について確認した後、ripgrep（`rg`）の設定を変更してみます。
+最後に、2つの環境で同じファイルを編集して、変更履歴を共有するところまで試してみます。
+
+## 検証環境
+
+設定ファイルの更新と履歴の共有は、macOS 27.2.1（arm64）で[mise 2026.11.14](https://github.com/jdx/mise/releases/tag/v2026.11.14)を使って検証しました[^tested]。
+macOS付属のbash 3.2.57（`/bin/bash`）とzsh 5.9（`/bin/zsh`）の両方で試しています。
+普段の環境を変更しないように、miseの設定やツールの保存先には一時ディレクトリを指定しました。
+
+一方、Homebrewとmiseを併用する場合の検証には、Apple Silicon Mac上に用意したmacOS 26.6.2（arm64）の仮想マシン（VM）を使いました。
+このVMではHomebrew 7.0.12と[mise 2026.11.16](https://github.com/jdx/mise/releases/tag/v2026.11.16)を使い、bashでコマンドを実行しています。
+
+### 設定ファイルの変更を手元で試すには
+
+元のMacと新しいMacの代わりに、1台のMacの一時ディレクトリに、設定リポジトリとそのclone先を用意します。
+以下の例では、`$LAB/origin`にある`files/ripgreprc`を、`mode = "copy"`で`$XDG_CONFIG_HOME/ripgrep/config`にコピーします。
+
+```text
+origin/
+├── config.toml
+└── files/
+    └── ripgreprc
+```
+
+前編の検証環境を残しておく必要はありません。
+設定ファイルの変更を試すときに、次の2つの手順を上から実行してください。
+パッケージの更新・削除の検証には別のVMを使っているので、このシェルでは実行しないでください。
+
+:::details macOSで検証環境を用意する手順（bash・zsh共通）
+
+あらかじめ、Macで次の3つのコマンドを使えるようにしておきます。
+
+- `mise`：ツールのインストールと設定ファイルの配置
+- `git`：検証用リポジトリの作成
+- `jq`：miseの出力（JSON）の絞り込み
+
+次に、今開いているbashかzshで、以下の関数を定義します。
+`start_lab`は呼び出すたびに一時ディレクトリを作り、新しく起動するシェルにだけ検証用の設定を渡します。
+
+```bash
+start_lab() (
+    set -e
+    lab=$(mktemp -d /private/tmp/mise-local-dev.XXXXXXXX)
+    mkdir -p "$lab/bin" "$lab/origin/files" "$lab/new/check"
+    ln -s "$(/usr/bin/which mise)" "$lab/bin/mise"
+    ln -s "$(/usr/bin/which jq)" "$lab/bin/jq"
+    cd "$lab"
+    exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
+        XDG_CACHE_HOME="$lab/new/cache" XDG_STATE_HOME="$lab/new/state" \
+        MISE_SYSTEM_CONFIG_DIR="$lab/system/config" MISE_SYSTEM_DATA_DIR="$lab/system/data" \
+        MISE_TMP_DIR="$lab/temp" MISE_CEILING_PATHS="$lab" \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        SHELL="$1" "$@"
+)
+```
+
+使いたいシェルに合わせて、どちらか一方を実行します。
+
+- zshの場合：`start_lab /bin/zsh -f`
+- bashの場合：`start_lab /bin/bash --noprofile --norc`
+
+新しく起動したシェルで次の2点を確認してから、以降の手順に進んでください。
+
+1. `echo "$LAB"`で、検証用の一時ディレクトリの場所を確認します。
+2. `mise config ls`で、普段使っている設定ファイルが一覧に含まれていないことを確認します。
+
+Finderの設定やログインシェルは、検証用のシェルを起動しても普段の環境と共通です。
+そのため、以降の手順では`--only`で適用する項目を絞ります。
+検証が終わったら`exit`で元のシェルに戻ります。
+
+:::
+
+:::details mise専用の設定リポジトリを用意する手順（bash・zsh共通）
+
+`start_lab`で起動したシェルを使います。
+`$LAB/origin/config.toml`に次の内容を保存します。
+
+```toml
+[tools]
+ripgrep = "16.0.0"
+
+[env]
+RIPGREP_CONFIG_PATH = "{{ xdg_config_home }}/ripgrep/config"
+
+[dotfiles.ripgrep]
+source = "files/ripgreprc"
+mode = "copy"
+variants = [{ default = true, target = "{{ xdg_config_home }}/ripgrep/config" }]
+```
+
+`[tools]`でripgrepのバージョンを、`[dotfiles.ripgrep]`で設定ファイルのコピー元とコピー先を指定しています。
+`[env]`の`RIPGREP_CONFIG_PATH`には、ripgrepが読み込む設定ファイルのパスを指定します[^rg]。
+
+まずは、小文字だけで検索した場合に大文字と小文字を区別しないように、`--smart-case`を1行だけ書いてコミットします。
+
+```shell
+printf '%s\n' '--smart-case' > "$LAB/origin/files/ripgreprc"
+git -C "$LAB/origin" init -b main
+git -C "$LAB/origin" add config.toml files/ripgreprc
+git -C "$LAB/origin" -c user.name=Example -c user.email=reader@example.invalid commit -m "Set up ripgrep"
+```
+
+`--adopt`に手元のリポジトリを指定し、miseのグローバル設定として取り込みます[^from]。
+普段の設定を上書きしないように、`mise config ls`で検証用の設定だけを読み込んでいることを確認してください。
+
+```shell
+cd "$LAB/new/check"
+mise bootstrap --adopt "$LAB/origin" --only tools --dry-run
+```
+
+初回のdry-runでは`git clone`の予定だけが表示されます。
+続いてripgrepをインストールします。
+
+```shell
+mise bootstrap --adopt "$LAB/origin" --only tools
+mise exec -- rg --version | head -n 1
+```
+
+```text
+ripgrep 16.0.0 (rev 669cb4c755)
+```
+
+次に、`mise dotfiles diff`でコピー先に加わる変更を確認します。
+
+```bash
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+mise dotfiles status --json | jq -r '.files[].state'
+mise dotfiles diff "$config_dir/ripgrep/config" | sed -n '/^@@/,$p'
+```
+
+```text
+missing
+@@ -0,0 +1 @@
++--smart-case
+```
+
+`missing`はコピー先にファイルがないことを示しています。
+追加する内容が`--smart-case`だけであることを確認してから、検証用のファイルを配置します。
+
+```shell
+mise dotfiles apply "$config_dir/ripgrep/config"
+mise dotfiles status --json | jq -r '.files[].state'
+cat "$config_dir/ripgrep/config"
+```
+
+配置後に`status`を確認すると、`missing`から`applied`に変わりました。
+コピー先のファイルを`cat`で表示すると、`--smart-case`の1行が入っていました。
+
+:::
+
+## インストールしたパッケージを更新する
+
+miseでは、`config.toml`のどこにパッケージを書いたかによって更新方法が変わります。
+前編では、CLIのバージョンを`[tools]`に、Mac全体で使うライブラリやGUIアプリケーションを`[bootstrap.packages]`に書きました。
+次の例は前編で使った設定の抜粋です。
+検証用の`$LAB/origin/config.toml`に追記する必要はありません。
+
+```toml
+[tools]
+ripgrep = "16.0.0"
+jq = "1.8.2"
+
+[bootstrap.packages]
+"brew:openssl@3" = { os = "macos" }
+"brew-cask:firefox" = { os = "macos" }
+```
+
+### `[tools]`で管理しているCLIを更新する
+
+たとえば、jqを更新するには、`[tools]`に書いた`1.8.2`を使いたいバージョンに変更し、`mise install`を実行します。
+
+### Homebrewのパッケージを更新する
+
+Homebrewでは、CLIやライブラリなどのインストール定義をformula、GUIアプリケーションなどの定義をcaskと呼びます。
+Apple Silicon Macでは、Homebrew本体をインストールしなくても、対応するformulaやcaskをmiseで管理できます[^mac-native]。
+
+formulaやcaskの更新には`mise bootstrap packages upgrade`を使います。
+ただし、Firefoxのように自動更新するアプリケーションが起動中の場合、miseはそのアプリケーションを置き換えません[^existing-cask]。
+Homebrewでインストールしたcaskの更新には、引き続きHomebrewを使います。
+
+では、Homebrewで入れたformulaは、miseで更新できるのでしょうか。
+一方、Homebrewとmiseは[同じ`/opt/homebrew`にformulaをインストールします](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L206-L216)。
+検証用のVMで、YAMLなどを扱うCLIのyqをHomebrewでインストールしてから、miseで更新してみました。
+
+| VMで試したこと | 結果 |
+| --- | --- |
+| Homebrewで入れたyqを`mise bootstrap packages upgrade brew:yq`で更新 | `brew list --versions yq`には4.54.2と4.54.3の両方が表示され、`/opt/homebrew/bin/yq`のリンク先は4.54.3に切り替わった |
+
+更新後も古いバージョンは残っていましたが、コマンドのリンク先は新しいバージョンに切り替わりました。
+
+### `--update`と`--upgrade`、`--self-update`の使い分け
+
+設定リポジトリの変更を取り込みたいときは`mise bootstrap --update`を使います。
+パッケージやmise本体を更新したいときは、次のようにオプションを使い分けます[^update]。
+
+| 更新したいもの | コマンド | 実行するとどうなるか |
+| --- | --- | --- |
+| 設定リポジトリ | `mise bootstrap --update` | 設定リポジトリの新しいコミットを取り込む。`packages`や`[bootstrap.repos]`も適用する場合、miseはパッケージ情報を再取得したり、Gitリポジトリを更新したりする |
+| インストール済みのパッケージや開発ツール | `mise bootstrap --upgrade` | miseはパッケージの固定バージョンやツールの指定範囲に従って更新する。設定リポジトリの新しいコミットは取り込まない |
+| mise本体 | `mise bootstrap --self-update` | miseは自身を更新してから、再度bootstrapを実行する。Homebrewなどでmiseを入れた場合は、そのパッケージマネージャーで更新する |
+
+今回は`mise bootstrap --upgrade`と`mise bootstrap --self-update`は実行していません。
+
+## 不要になったパッケージを削除する
+
+`[bootstrap.packages]`から不要なパッケージの記述を消しても、インストール済みのformulaやcaskはMacに残ります。
+Macからも削除したい場合は、`mise bootstrap packages prune`を使います。
+ただし、Homebrewとmiseを併用している場合は、formulaとcaskで削除の対象が異なります。
+
+### formulaとcaskの削除候補を確認する
+
+miseはHomebrewでインストールしたformulaも削除候補に含めます。
+Brewfileに残したパッケージも例外ではありません。
+まずは`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください[^mac-native]。
+
+miseは[削除候補を選ぶ際に](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L235-L244)、現在の設定と、miseが追跡している信頼済みの設定ファイルを参照します。
+リンク済みのformulaのうち、次の両方に当てはまるものが削除候補になります。
+
+- どの設定ファイルにも、そのformulaをインストールする指定がない
+- 設定ファイルに書いたほかのformulaやcaskも、そのformulaに依存していない
+
+caskの削除候補を確認するには、`mise bootstrap packages prune --manager brew-cask --dry-run`を実行します。
+formulaの場合と違い、miseはHomebrewで管理しているcaskを削除しません。
+
+### Brewfileに残したパッケージも削除候補になるのか
+
+Homebrewには、インストールしたいパッケージをBrewfileに列挙して、`brew bundle`でまとめてインストールする方法があります。
+前編では、Brewfileに書いていたripgrepとjqのうち、ripgrepだけをmiseの`[tools]`に移しました。
+
+このとき、Homebrewで引き続き管理したいjqも、miseの`prune`で削除候補に入るのでしょうか。
+Homebrew 7.0.12を入れたVMで、Brewfileに`brew "jq"`だけを書いて`brew bundle`を実行しました。
+続いて、bashでmise 2026.11.16を使い、`[bootstrap.packages]`の内容だけを変えて次のコマンドの出力を比べました。
+
+```shell
+mise bootstrap packages prune --manager brew --dry-run
+```
+
+`brew:openssl@3`だけを書いた場合、jqだけでなく、[jqが使うライブラリのoniguruma](https://formulae.brew.sh/formula/jq)も削除候補に入りました。
+
+```text
+remove brew:jq@1.8.2
+remove brew:oniguruma@6.9.10
+```
+
+今度は`[bootstrap.packages]`に`"brew:jq" = { os = "macos" }`を追加しました。
+onigurumaを個別に指定しなくても、jqとonigurumaの両方が削除候補から外れました。
+今回は`--dry-run`で候補を確認しただけで、パッケージは削除していません。
+
+### Homebrewとmiseを併用する場合の注意点
+
+Homebrewでインストールしたformulaをmiseで更新できたので、今度は逆に、miseでインストールしたformulaをHomebrewで削除してみました。
+インストール先に同じ名前のリンクがあるときに、miseがどこまで処理を進めるかも確認しました。
+
+普段使っているMacでは試さず、先ほどと同じくHomebrew 7.0.12を入れた検証用のVMで確認しました。
+
+| VMで試したこと | 結果 |
+| --- | --- |
+| `/opt/homebrew/bin/rg`に別のファイルへのリンクを作り、`mise bootstrap packages apply brew:ripgrep`を実行 | miseはリンクを上書きせず、終了コード1で停止した。この時点で依存先のpcre2はインストール済みだった |
+| 検証用のリンクを退避して同じ`apply`を再実行 | `rg --version`と`brew list --versions ripgrep`の両方で16.0.0を確認できた |
+| miseで入れたripgrepを`brew uninstall ripgrep`で削除 | `/opt/homebrew/bin/rg`のリンクが消え、`mise bootstrap packages status`でもripgrepが`missing`になった |
+
+このように、`apply`が途中で止まっても、実行前の状態に戻るとは限りません。
+リンクが競合したら、まずはエラーに出たパスのリンク先を確認してください。
+移行の際に`/opt/homebrew`をディレクトリごと削除しないでください。
+
+## 設定リポジトリの変更を手元のファイルに反映する
+
+ここからは、検証用のシェルで設定ファイルを変更してみます。
+冒頭の「設定ファイルの変更を手元で試すには」で用意したリポジトリを使います。
+
+### 変更前の検索結果を確認する
+
+ファイルの中身を検索するripgrepには、`--smart-case`を指定してあります。
+小文字の`mise`で`tools.txt`を検索し、結果を`matches.txt`に保存してみます。
+
+```shell
+printf '%s\n' git Mise mise > tools.txt
+mise exec -- rg mise tools.txt > matches.txt
+cat matches.txt
+```
+
+```text
+Mise
+mise
+```
+
+`Mise`と`mise`の両方が見つかりました。
+後から`tools.txt`のどこに書いてあったかを調べるなら、検索結果に行番号も残っていると便利です。
+ripgrepは検索結果をターミナルに表示するときは行番号を付けますが、ファイルに出力するときはデフォルトでは付けません[^rg-lines]。
+
+今度は`--line-number`を設定ファイルに追加して、検索結果をファイルに保存した場合も行番号が付くようにしてみます。
+
+### シンボリックリンクを張っている場合
+
+同じ設定変更でも、リポジトリ内のファイルにリンクを張っている場合と、ファイルをコピーしている場合とでは、手元に反映する手順が異なります。
+
+まずは前編の`mode = "symlink"`の例で試した結果です。
+この例では`~/.config/ripgrep/config`から、dotfilesリポジトリ内の`.config/ripgrep/config`にリンクを張りました。
+冒頭で用意したコピー用の検証環境では、次のコマンドを実行する必要はありません。
+元のリポジトリに`--line-number`を追記してコミットし、リンクを張ったMacで次のコマンドを実行しました。
+
+```shell
+mise bootstrap --update --only dotfiles
+cat ~/.config/ripgrep/config
+```
+
+```text
+--smart-case
+--line-number
+```
+
+Gitが新しいコミットまでfast-forwardすると、リンク先のファイルも更新されました。
+`~/.config/ripgrep/config`を読み直すと、追加した`--line-number`が確認できました。
+
+### 設定ファイルをコピーしている場合
+
+ここからは、冒頭の検証用のシェルで`mode = "copy"`の例を試します。
+元のリポジトリの`files/ripgreprc`に`--line-number`を追記してコミットします。
+まずは`--update`を付けずに`mise bootstrap --only dotfiles`を実行してみます。
+
+```shell
+printf '%s\n' '--line-number' >> "$LAB/origin/files/ripgreprc"
+git -C "$LAB/origin" add files/ripgreprc
+git -C "$LAB/origin" -c user.name=Example -c user.email=reader@example.invalid commit -m "Show line numbers"
+mise bootstrap --only dotfiles
+mise exec -- rg mise tools.txt > matches.txt
+cat matches.txt
+```
+
+検索結果はまだ`Mise`と`mise`の2行で、行番号は付きませんでした。
+`--update`を付けないと、miseは手元の作業ツリーをそのまま使い、元のリポジトリに追加したコミットを取り込みません。
+
+今度は`--update`を付けて実行します。
+スクリプトなどから対話なしで実行したときの挙動も確認したいので、標準入力を`/dev/null`につなぎ、出力をログに保存します。
+
+```bash
+mise bootstrap --update --only dotfiles </dev/null >"$LAB/update.log" 2>&1
+echo "$?"
+```
+
+コマンドは終了コード`1`で止まりました。
+ところが、`git -C "$XDG_CONFIG_HOME/mise" log -1 --format=%s`で最新のコミットを調べると、すでに`Show line numbers`を取り込んでいました。
+
+### 変更内容を確認してコピー先に反映する
+
+Gitの更新は済んでいましたが、miseはその後のファイルのコピーで処理を中断していました。
+この例では、上書き前の内容を復元できる履歴がありません。
+そのためmiseは上書きしてよいか確認しますが、今回は標準入力を`/dev/null`につないでいるので、確認に答えられません。
+
+そこで、まずはコピー先のファイルと更新後の設定を比べます。
+
+```shell
+mise dotfiles status --json | jq -r '.files[].state'
+mise dotfiles diff "$XDG_CONFIG_HOME/ripgrep/config" | sed -n '/^@@/,$p'
+```
+
+```text
+differs
+@@ -1 +1,2 @@
+ --smart-case
++--line-number
+```
+
+`status`には`differs`と表示されました。
+`diff`で見ると、違いは`--line-number`の1行だけです。
+差分を確認できたので、検証用のコピー先を1ファイルだけ指定して上書きします。
+
+```shell
+mise dotfiles apply --yes "$XDG_CONFIG_HOME/ripgrep/config"
+mise exec -- rg mise tools.txt > matches.txt
+cat matches.txt
+```
+
+```text
+2:Mise
+3:mise
+```
+
+今度は検索結果が`2:Mise`と`3:mise`に変わりました。
+それぞれ`tools.txt`の2行目と3行目に一致したことが分かります。
+
+もう一度`mise bootstrap --only dotfiles`を実行すると、miseはすべて配置済みと表示し、コピー先の更新時刻も変わりませんでした。
+Gitの更新後も検索結果が変わらないときは、`mise dotfiles diff`を使うと、コピー先にまだ反映していない変更が分かります。
+
+### スクリプトからコピー先までまとめて更新する
+
+では、スクリプトから設定リポジトリの更新とファイルの上書きをまとめて行うには、どうすればよいでしょうか。
+`mode = "copy"`を指定したファイルが1つだけの環境で、`--yes`を付ける場合と付けない場合を比べました。
+それぞれ別の一時ディレクトリを用意し、どちらも更新前の状態から試しました。
+
+```shell
+mise bootstrap --update --only dotfiles --yes </dev/null
+```
+
+bashとzshのどちらでも、`--yes`を付けずに実行すると、先ほどと同じく終了コード`1`で止まりました。
+コピー先には`--smart-case`だけが残っていました。
+一方、`--yes`を付けるとコマンドは終了コード`0`で完了し、コピー先にも`--line-number`が加わりました。
+
+ただし、`--only dotfiles`を指定しても、上書きするファイルを個別に選ぶことはできません。
+差分を見てから1ファイルだけ上書きしたいときは、先ほどのように`mise dotfiles apply --yes`にファイル名を指定します。
+
+## dotfilesの変更履歴を管理する
+
+ここまでは、元のリポジトリで編集した設定ファイルを別のMacにコピーする例を紹介しました。
+では、コピー先でファイルを編集した場合、その変更を元のMacにも反映できるのでしょうか。
+
+### 設定ファイルの配置と変更履歴の追跡の違い
+
+まずは、先ほど配置した設定ファイルについて、`mise dotfiles status`と`mise dotfiles files`の出力を比べてみます。
+
+```shell
+mise dotfiles status --json | jq -r '.files[].state'
+mise dotfiles files --json "$XDG_CONFIG_HOME/ripgrep" | jq -r '.[].status'
+```
+
+```text
+applied
+untracked
+```
+
+`status`には`applied`と表示されているので、ファイルは設定どおりに配置できています。
+ところが、`files`で変更履歴の追跡状況を確認すると、同じファイルが`untracked`になっています。
+`mode = "copy"`で配置したファイルを直接編集しても、miseは変更をコピー元に書き戻したり、編集履歴を残したりしません。
+
+どちらのMacでも設定ファイルを直接編集したい場合は、`mode = "track"`で変更履歴を残せます。
+
+### `mode = "track"`で変更履歴を残す
+
+ここでは2台のMacの代わりに、同じMac上に環境AとBを用意しました。
+環境ごとに設定、データ、キャッシュ、状態の保存先を分けています。
+まず、`start_lab`で起動したbashかzshで次のコマンドを実行します。
+
+ここからは、コピー元にあたる`files/ripgreprc`を環境AとBに用意して、直接編集します。
+先ほどのコピー先をそのまま追跡する例ではありません。
+`files`ディレクトリにログファイルも置いて、履歴から除外できるか試してみます。
+
+```bash
+cd "$LAB"
+use_machine() {
+    export XDG_CONFIG_HOME="$LAB/$1/config"
+    export XDG_DATA_HOME="$LAB/$1/data"
+    export XDG_CACHE_HOME="$LAB/$1/cache"
+    export XDG_STATE_HOME="$LAB/$1/state"
+}
+
+for machine in hist-a hist-b; do
+    use_machine "$machine"
+    mkdir -p "$XDG_CONFIG_HOME/mise/files"
+    printf '[settings]\nhistory.notify = false\nhistory.sync = "manual"\n\n[dotfiles]\n"%s/files" = { mode = "track", exclude = ["*.log"] }\n' \
+        "$XDG_CONFIG_HOME/mise" > "$XDG_CONFIG_HOME/mise/config.toml"
+done
+
+git init --bare -b main "$LAB/history.git"
+use_machine hist-a
+printf '%s\n' '--smart-case' > "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+printf '%s\n' 'example log' > "$XDG_CONFIG_HOME/mise/files/test.log"
+```
+
+環境AとBの両方で、miseが各環境の`files`ディレクトリを追跡し、`*.log`を履歴から除外するように設定しました。
+履歴の共有には、設定リポジトリとは別に作ったローカルのbareリポジトリ（`history.git`）を使います。
+今回は自動保存用のサービスを使わずに、変更履歴の保存、同期、手元のファイルへの反映をそれぞれ手動で行います。
+
+### 履歴に残すファイルを確認する
+
+まず、`mise dotfiles files`で、どのファイルをmiseが追跡しているか確認します[^history]。
+
+```shell
+mise dotfiles files --json "$XDG_CONFIG_HOME/mise/files" | jq -r '.[] | [(.path | split("/") | last), .status] | join(": ")'
+```
+
+```text
+ripgreprc: tracked
+test.log: excluded
+```
+
+`ripgreprc`は`tracked`、`test.log`は`excluded`と表示され、ログを除外できたことが分かります。
+
+### 機密情報を含むファイルを扱う場合
+
+今回は公開しても差し支えない設定だけを使いました。
+機密情報を含むファイルに`encrypt = true`を指定すると、miseはファイルの内容をageで暗号化してから履歴に保存します。
+受取人の公開鍵は`[history.encryption]`の`recipients`に指定します。
+ただし、miseはファイル名や手元のファイルの内容までは暗号化しません。
+後から暗号化を有効にしても、それ以前に保存した平文は履歴に残ります。
+今回は暗号化を試していないので、設定手順は[暗号化の公式ドキュメント](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md)を参照してください。
+
+## 複数のMacでdotfilesの変更を共有する
+
+### 変更履歴をGitリポジトリに保存する
+
+まず、環境Aで`mise dotfiles save`を実行して、ファイルの内容を手元の履歴に保存します。
+次に`mise dotfiles origin set`で、環境Bと履歴を共有するためのリポジトリを指定します。
+
+`--sync manual`を指定しても、`mise dotfiles origin set`を実行した時点で、miseは過去に保存した内容も含めて一度履歴を同期します。
+今のファイルから消した機密情報が履歴に残っていないか、接続する前に確認してください[^sync]。
+
+```shell
+mise dotfiles save
+mise dotfiles origin set --sync manual "$LAB/history.git"
+```
+
+### 別の環境で設定ファイルを復元する
+
+続いて、Bで`mise bootstrap --adopt`に履歴用のリポジトリを指定し、Aで保存したファイルを復元します。
+
+設定リポジトリを取り込むときにも`--adopt`を使いました。
+では、miseは設定リポジトリと履歴用のリポジトリをどうやって見分けるのでしょうか。
+
+`mise dotfiles origin set`で履歴を共有すると、共有先のブランチに[`.mise-history/format.toml`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L42-L45)ができます。
+このファイルがあれば、miseは追跡中のファイルを履歴から復元します。
+なければ、リポジトリの内容をグローバル設定として取り込みます。
+
+設定リポジトリの初回のdry-runではcloneの予定しか表示されませんでしたが、今回は復元するファイルも確認できました。
+
+```shell
+use_machine hist-b
+mise bootstrap --adopt "$LAB/history.git" --only dotfiles --dry-run
+mise bootstrap --adopt "$LAB/history.git" --only dotfiles
+cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+```
+
+Bのファイルを`cat`で読むと、Aで保存した設定が入っていました。
+
+```text
+--smart-case
+```
+
+Bの`files`ディレクトリには`ripgreprc`だけがあり、除外した`test.log`はありませんでした。
+AとBにはそれぞれ別の`config.toml`を用意し、`files`ディレクトリだけを追跡しているので、Aのグローバル設定全体がBにコピーされることはありません。
+
+### 同じファイルを編集したときに`sync`と`pull`で何が変わるか
+
+Aでは`--line-number`、Bでは`--hidden`を同じ位置に追加して、それぞれの履歴に保存します。
+
+```shell
+use_machine hist-a
+printf '%s\n' '--line-number' >> "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+mise dotfiles save "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+
+use_machine hist-b
+printf '%s\n' '--hidden' >> "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+mise dotfiles save "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+```
+
+先にAの変更を履歴用のリポジトリへ送ってから、Bで同期します。
+
+```shell
+use_machine hist-a
+mise dotfiles sync
+use_machine hist-b
+mise dotfiles sync
+mise dotfiles pull
+```
+
+Bで`sync`を実行すると競合の警告が1件出ましたが、終了コードは`0`でした。
+続く`pull`は終了コード`1`で止まり、Bのファイルには`--hidden`が残っていました。
+`sync`で履歴を同期しただけでは、Aの変更はBのファイルに反映されません。
+
+### 変更が競合したファイルの差分を確認する
+
+どちらの変更を残すか決めるため、Bでファイル名を指定して差分を見ます。
+
+```shell
+mise dotfiles conflicts "$XDG_CONFIG_HOME/mise/files/ripgreprc" | sed -n '/^@@/,$p'
+```
+
+```diff
+@@ -1,2 +1,2 @@
+ --smart-case
+---hidden
++--line-number
+```
+
+今回は行番号を表示したいので、`mise dotfiles pull --take-remote`でこのファイルだけを指定し、Bで追加した`--hidden`をAの`--line-number`に置き換えます。
+
+```shell
+mise dotfiles pull --take-remote "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+```
+
+`cat`の出力はAと同じになりました。
+
+```text
+--smart-case
+--line-number
+```
+
+`pull`を実行すると、Bで直接編集していた`files/ripgreprc`が更新されました。
+前半の例のように、このファイルを`mode = "copy"`で別の場所にも配置している場合は、続けて`mise dotfiles apply`を実行し、コピー先にも変更を反映します[^sync]。
+
+### 設定と履歴を同じGitリポジトリで管理する
+
+次に、[設定と履歴に同じリモートリポジトリを使う方法](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)も、mise 2026.11.14で試しました。
+bashとzshの両方で、設定と履歴を次のように別々のブランチで管理し、手元の保存先も分けました。
+
+| 管理するもの | リモートのブランチ | 検証環境での保存先 |
+| --- | --- | --- |
+| `config.toml`などのグローバル設定 | `main` | `$XDG_CONFIG_HOME/mise`（作業ツリー） |
+| miseが保存した`ripgreprc`の変更履歴 | `mise-history` | `$XDG_STATE_HOME/mise/history/repo.git`（履歴用のbareリポジトリ） |
+
+ブランチを分けてもリポジトリの公開範囲は変わりません。
+miseは過去に保存した内容もリモートに送るので、履歴の共有には非公開リポジトリを使ってください。
+
+以下は、これまでの手順とは別に試した例です。
+検証用に環境AとBを作り直し、`SETUP_REPO`にローカルのbareリポジトリのパスを指定しました。
+`main`に置いた`config.toml`の`[settings]`には、先ほどと同じく`history.sync = "manual"`を指定します。
+まず、両方の環境でこの設定を取り込みます。
+
+```shell
+mise bootstrap --adopt "$SETUP_REPO" --only dotfiles
+```
+
+各環境の`conf.d/tracking.local.toml`に、先ほどと同じく`files`を追跡し、`*.log`を除外する設定を書きます。
+`main`でこれらを管理しないように、`files/`と`conf.d/*.local.toml`を`.gitignore`に追加しました。
+
+Aの`files`に`ripgreprc`と`test.log`を置き、`mise dotfiles save`を実行します。
+`mise dotfiles status`の`Local history`に表示されたパスを`LOCAL_HISTORY`に指定します。
+設定用の`main`と履歴には共通のコミットがないので、miseは両者を同期できません。
+そこで、先にGitで履歴用のブランチを作ってから、miseの同期先に指定します。
+
+```shell
+git --git-dir "$LOCAL_HISTORY" push "$SETUP_REPO" refs/heads/main:refs/heads/mise-history
+mise dotfiles origin set --branch mise-history --sync manual "$SETUP_REPO"
+```
+
+`refs/heads/main`は、`LOCAL_HISTORY`で指定した履歴用のリポジトリの`main`ブランチを指します。
+上のコマンドで、その内容をリモートの`mise-history`ブランチにpushしました。
+
+Bでは、設定用の作業ツリーを`main`のままにして、`?ref=`で復元元のブランチを指定します。
+`mise-history`には`.mise-history/format.toml`があるので、miseは[履歴用のリポジトリに変更履歴を取り込み、追跡中のファイルを復元します](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L142-L161)。
+
+```shell
+mise bootstrap --adopt "$SETUP_REPO?ref=mise-history" --only dotfiles
+```
+
+Bに`ripgreprc`が復元され、除外した`test.log`はありませんでした。
+その後、Aで`--line-number`を追加して`save`と`sync`を実行しました。
+Bでは`sync`の後もファイルは元のままで、`pull`を実行すると`--line-number`が加わりました。
+この間、`main`のコミットもAとBの`config.toml`も変わりませんでした。
+
+検証を終えたら、`exit`で元のシェルに戻ります。
+
+## まとめ
+
+今回は、Macの開発環境をセットアップした後で、パッケージや設定ファイルを変更してみました。
+
+miseを使ってHomebrewでインストールしたformulaを更新できました。
+一方、Brewfileに残したパッケージまで`prune`の削除候補に入ることがありました。
+Homebrewとmiseを併用するなら、削除する前に`--dry-run`で候補を確認しておきたいところです。
+
+設定ファイルは、コピー元をGitで更新しても、コピー先に同じ変更が反映されるとは限りません。
+今回は`mise dotfiles diff`で差分を確認し、`mise dotfiles apply`でコピー先を更新すると、検索結果に行番号が付きました。
+
+複数のMacでファイルを直接編集する場合は、`mode = "track"`で変更履歴を残せます。
+`mise dotfiles sync`で履歴を同期した後、`mise dotfiles pull`で手元のファイルに反映します。
+同じ箇所を両方で編集した場合も、差分を見てからどちらの変更を残すか選べました。
+
+[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日です（日本時間）。
+[^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
+[^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
+[^from]: [Bootstrap from a repository（mise 2026.11.14）](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md)
+[^rg]: [ripgrep User Guide: Configuration file](https://github.com/BurntSushi/ripgrep/blob/16.0.0/GUIDE.md#configuration-file)
+[^rg-lines]: [ripgrep 16.0.0の`--line-number`と`--no-line-number`のヘルプ](https://github.com/BurntSushi/ripgrep/blob/16.0.0/crates/core/flags/defs.rs#L3924-L3984)
+[^update]: [mise bootstrap のオプション](https://github.com/jdx/mise/blob/v2026.11.14/docs/cli/bootstrap.md)、[mise self-update の対象](https://github.com/jdx/mise/blob/v2026.11.14/docs/cli/self-update.md)
+[^history]: [Dotfiles history: Exclude files from one directory](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/history.md#L585)
+[^sync]: [Sync across machines](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md)
