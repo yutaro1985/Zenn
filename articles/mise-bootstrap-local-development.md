@@ -26,7 +26,8 @@ miseのアップデートで、Homebrew本体を入れなくても、Homebrewの
 普段使っているMacの環境を変えずに試すため、Apple Silicon Mac上に検証用の仮想マシン（VM）を用意しました[^tested]。
 VMのOSはmacOS 26.6.2（arm64）です。
 OpenSSLとFirefoxのインストールはHomebrewを入れていないVMで試しました。
-Homebrewとの併用や、手動で入れたアプリケーションの引き継ぎについては、Homebrew 7.0.12を入れた別のVMで確認しました。
+Homebrewとの併用と、手動で入れたアプリケーションを引き継ぐ場合の比較には、Homebrew 7.0.12を入れたVMを使いました。
+Firefoxを引き継いだ後の更新については、Homebrewを入れていないVMでも確認しました。
 
 CLIのインストールやdotfilesの配置は、普段使っているMac（macOS 27.2.1、arm64）でも試しました。
 その際は、miseの設定やツールの保存先に一時ディレクトリを指定しています。
@@ -50,6 +51,20 @@ Homebrewで使うインストール定義のうち、CLIやライブラリ向け
 | [chezmoi](https://www.chezmoi.io/user-guide/manage-machine-to-machine-differences/#use-templates)で設定ファイルを配る | 内容が固定なら`mode = "copy"`で配置できる。Goテンプレートをmiseで使うには[Teraのテンプレート](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/managed.md#L231-L240)に書き直す | 端末ごとに内容を変えるGoテンプレートは、引き続き`chezmoi apply`で配れる |
 
 GNU Stowについては公式マニュアルをもとに比較しました。
+
+### Homebrewを入れずに済むか確認する
+
+新しいMacにHomebrewを入れずに済むかどうかは、今使っているパッケージと、普段`brew`コマンドで何をしているかによって変わります。
+すでにBrewfileがあれば、中身を見ながら次の点を確認してみてください。
+
+- CLIは`mise registry`で探し、必要なバージョンを`[tools]`で指定できるか確認します。
+- ライブラリやアプリケーションは、miseが対応している[formulaのインストール方法](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)や[caskの配布形式](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#supported-artifacts)を確認します。
+- 手動で入れたアプリケーションは、caskに`auto_updates: true`の指定があるか確認します。
+  この指定によって、後述する`adopt = true`で引き継げる条件が変わります。
+- `brew services`で起動しているサービスや、`brew --prefix`を呼び出すビルドスクリプトがないか調べます。
+
+パッケージをインストールできても、スクリプトの中で`brew`を呼び出していれば、そのままでは動きません。
+今回はOpenSSLを使って、`brew --prefix`の代わりにmiseでインストール先を調べる方法も試しました。
 
 ## dotfilesリポジトリにmiseの設定をまとめる
 
@@ -91,8 +106,8 @@ Intel Macでは`brew:`を使えません。
 
 パッケージのインストールだけでなく、設定ファイルの配置もmiseで行うことができます。
 同じ`config.toml`に、ripgrepの設定ファイルをどこに置くかも書いておきます。
-今回はリポジトリ内の`.config/ripgrep/config`にシンボリックリンクを張ります。
-`XDG_CONFIG_HOME`を設定していないMacでは、リンクを`~/.config/ripgrep/config`に作ります。
+たとえば、`XDG_CONFIG_HOME`を設定していないMacでは、`~/.config/ripgrep/config`にシンボリックリンクを作ります。
+このリンクが参照するのは、リポジトリ内の`.config/ripgrep/config`です。
 
 ```toml
 [env]
@@ -122,19 +137,22 @@ macOSでこの環境変数を設定していなければ、miseは`~/.config`を
 
 ここからは、先ほどのシンボリックリンクの例とは別に、miseのグローバル設定にコピー元のファイルを置く方法を紹介します。
 元のMacに`ripgrep/config`がある状態で、[`mise dotfiles add`](https://github.com/jdx/mise/blob/v2026.11.16/docs/cli/dotfiles/add.md)を実行します。
-bashとzshでは次のように配置先を指定できます。
-`XDG_CONFIG_HOME`を設定していないMacでは`~/.config`を使います。
+bashとzshでは、ripgrepの設定を探す場所と、miseのグローバル設定を置く場所を次のように指定します。
 
 ```bash
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
-mkdir -p "$config_dir/mise"
-cd "$config_dir/mise"
-mise dotfiles add --mode copy --source files/ripgreprc --no-apply --dry-run "$config_dir/ripgrep/config"
-mise dotfiles add --mode copy --source files/ripgreprc --no-apply "$config_dir/ripgrep/config"
+mise_dir="${MISE_CONFIG_DIR:-$config_dir/mise}"
+mkdir -p "$mise_dir"
+mise -C "$mise_dir" dotfiles add --mode copy --source files/ripgreprc --no-apply --dry-run "$config_dir/ripgrep/config"
 ```
 
-まずは`--dry-run`を付けて、登録予定の内容を確認します。
-次に`--dry-run`を外して実行すると、miseは今使っているファイルを`files/ripgreprc`にコピーし、グローバル設定の`config.toml`に`[dotfiles]`の項目を追加しました。
+`-C`でmiseのグローバル設定のディレクトリを指定し、まずは`--dry-run`で登録予定の内容を確認します。
+内容に問題がなければ、次のコマンドで登録します。
+
+```bash
+mise -C "$mise_dir" dotfiles add --mode copy --source files/ripgreprc --no-apply "$config_dir/ripgrep/config"
+```
+実行すると、miseは今使っているファイルを`files/ripgreprc`にコピーし、グローバル設定の`config.toml`に`[dotfiles]`の項目を追加しました。
 `--no-apply`を付けているので、登録した内容を元のファイルに書き戻すことはありません。
 今回の検証では、miseが配置先に一時ディレクトリの絶対パスを書き込みました。
 別のMacでも使えるように、配置先は先ほどの例と同じく`{{ xdg_config_home }}`を使った指定に直します。
@@ -160,6 +178,17 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 一方、mise専用のリポジトリなら、ルートに`config.toml`を置いて`mise bootstrap --adopt`で取り込みます。
 この場合、miseはグローバル設定のディレクトリにリポジトリを直接cloneします。
 
+:::message alert
+`--from`や`--adopt`に指定したリポジトリの設定に従って、miseはツールをインストールしたり、hookを実行したりします。
+`--dry-run`を付ける場合も、先にリポジトリの設定やhook、テンプレートの中身を確認してください。
+`mise bootstrap --dry-run`では、miseはツールをインストールせず、hookも実行しません。
+ただし、ファイルの配置方法によっては、変更内容を調べる段階でコマンドを実行することがあります[^plan]。
+
+- 今回使う`[dotfiles]`では、`--dry-run`のときにmiseはテンプレートを展開しません。
+- セットアップ時にファイルを作る`[bootstrap.files]`で`template = true`を指定すると、miseは手元のファイルと比較するためにテンプレートを展開します。
+  テンプレート内に`exec()`があれば、そのコマンドも実行します。
+:::
+
 チーム共通の設定を使う場合も含めて、リポジトリの用途ごとに、初回のコマンドと手元に残るファイルをまとめました[^from]。
 
 | リポジトリに置くもの | 初回の操作 | Macに残るものと更新方法 |
@@ -170,13 +199,6 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 
 古い導入例に出てくる`mise bootstrap --from-git`は[2026.10.0で廃止になりました](https://github.com/jdx/mise/releases/tag/v2026.10.0)。
 その手順を今のコマンドで試すなら、名前の似た`--from`ではなく`--adopt`を使います。
-
-`--adopt`や`--from`には、自分で内容を確認したリポジトリだけを指定してください。
-どちらの場合も、miseはリポジトリの設定に従ってツールをインストールしたり、hookを実行したりします。
-`mise bootstrap --dry-run`では、miseはツールをインストールせず、hookについても実行予定のコマンドを表示するだけです。
-ただし、`[bootstrap.files]`で`template = true`を指定した場合、miseは手元のファイルと内容を比べるためにテンプレートを展開します。
-テンプレートに`exec()`が含まれていると、miseは`--dry-run`でもそのコマンドを実行します。
-一方、`[dotfiles]`のテンプレートを`--dry-run`で展開することはありません[^plan]。
 
 グローバル設定を`--adopt`で取り込むときは、まだ存在しないパスか、空のディレクトリをclone先に指定します。
 すでにGitの作業ツリーがある場合でも、originが同じなら、そのまま使えます。
@@ -189,12 +211,33 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 `DOTFILES_REPO`には自分のリポジトリのURLを指定します。
 今回は同じ構成のGitリポジトリを手元に用意し、URLの代わりにそのパスを指定しました。
 
-以下は`~/.dotfiles`がまだなく、miseのグローバル設定のディレクトリも存在しないか空のMacで実行する例です。
-`XDG_CONFIG_HOME`を設定している場合はその下の`mise`を、未設定の場合は`~/.config/mise`を確認してください。
-`--only dotfiles`で設定ファイルを配置する前に、リンクを張る場所に手元のファイルがないかも確認しておきます。
+以下は、まだ`~/.dotfiles`がないMacで試す例です。
+先に、miseがどこにシンボリックリンクを作るか確認しておきます。
+`--config-dir .config/mise`で指定するのはリポジトリ内のディレクトリで、Mac側に作るリンクの場所ではありません。
 
 ```bash
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+mise_dir="${MISE_CONFIG_DIR:-$config_dir/mise}"
+printf '%s\n' "$mise_dir" "$config_dir/ripgrep/config"
+```
+
+1行目がmiseのグローバル設定、2行目がripgrepの設定ファイルの配置先です。
+VMで`MISE_CONFIG_DIR`と`XDG_CONFIG_HOME`を指定した場合と指定しなかった場合を組み合わせ、bashとzshでリンクの場所を確認しました。
+
+| 指定した環境変数 | miseのグローバル設定 | ripgrepの設定ファイル |
+| --- | --- | --- |
+| なし | `~/.config/mise` | `~/.config/ripgrep/config` |
+| `XDG_CONFIG_HOME`のみ | `$XDG_CONFIG_HOME/mise` | `$XDG_CONFIG_HOME/ripgrep/config` |
+| `MISE_CONFIG_DIR`のみ | `$MISE_CONFIG_DIR` | `~/.config/ripgrep/config` |
+| 両方 | `$MISE_CONFIG_DIR` | `$XDG_CONFIG_HOME/ripgrep/config` |
+
+`MISE_CONFIG_DIR`を変えても、ripgrepのリンクの場所は変わりません。
+また、`$MISE_CONFIG_DIR`にすでに`config.toml`がある状態でも試しました。
+miseはリポジトリをcloneした後、既存の設定を上書きせずに終了コード1で止まりました。
+
+以下は、miseの設定ディレクトリが存在しないか空で、ripgrepの設定ファイルの配置先にもファイルやリンクがない場合の例です。
+
+```bash
 mise bootstrap --from "$DOTFILES_REPO" --from-dir ~/.dotfiles --config-dir .config/mise --only dotfiles
 mise config get --global tools.ripgrep
 cat "$config_dir/ripgrep/config"
@@ -205,14 +248,8 @@ cat "$config_dir/ripgrep/config"
 --smart-case
 ```
 
-1行目から、miseが`config.toml`に書いたripgrepのバージョン（`16.0.0`）を読み込んだことが分かります。
+`$mise_dir`からclone先の`.config/mise`にリンクができ、miseは`config.toml`からripgrepのバージョン（`16.0.0`）を読み込みました。
 2行目には、リンク先のファイルに書いた`--smart-case`が表示されました。
-
-VMのbashとzshで`XDG_CONFIG_HOME`を指定した場合と指定しなかった場合を試しました。
-どちらのシェルでも、`$config_dir`の下に次の2つのリンクができました。
-
-- `mise`：clone先の`.config/mise`
-- `ripgrep/config`：同じリポジトリの`.config/ripgrep/config`
 
 一方、同じリポジトリにある`.zshrc`は`[dotfiles]`に書いていないため、miseはホームディレクトリに配置しませんでした。
 
@@ -232,6 +269,8 @@ mise bootstrap packages apply --dry-run
 VMで`status`を実行すると、OpenSSLとFirefoxはどちらも`missing`と表示されました。
 `apply --dry-run`の出力からは、miseが`/opt/homebrew`を作成し、OpenSSLの依存パッケージの`ca-certificates`もインストールすることが分かりました。
 Firefoxのインストール先もこの時点で確認できます。
+ただし、`--dry-run`で確認できるのは実行予定の操作です。
+インストールから普段使うツールの動作まで確認したい場合は、HomebrewのないVMなどで実際に試してください。
 
 :::message alert
 普段使っているMacにはすでにFirefoxが入っていますが、`status`を実行すると`missing`と表示されました。
@@ -253,12 +292,24 @@ miseとHomebrewのどちらにも記録がなければ、`/Applications/Firefox.
 miseが[`sudo`を使ってディレクトリを作成し、所有者を変更します](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L42-L46)。
 `mise bootstrap packages apply`自体には`sudo`を付けず、普段使うユーザーで実行します。
 
+まず`apply`を実行します。
+
 ```shell
 mise bootstrap packages apply
+```
+
+対話形式で実行すると、パッケージごとにインストールするかどうかを聞かれます。
+今回の検証では、次の順に操作しました。
+
+1. `brew: install openssl@3?`と表示されたら、`y`を入力します。
+2. `sudo`の認証が必要な場合は、ここで`Password:`と表示されるので、Macのログインパスワードを入力します。
+3. `brew-cask: install firefox?`と表示されたら、`y`を入力します。
+
+```shell
 mise bootstrap packages status
 ```
 
-もう一度`status`を実行すると、どちらも`installed`に変わりました。
+インストール後に`status`を実行すると、どちらも`installed`に変わりました。
 
 ```text
 brew       openssl@3  3.5.9  installed
@@ -301,6 +352,56 @@ miseの[shims](https://github.com/jdx/mise/blob/v2026.11.16/docs/dev-tools/shims
 一方、miseは`brew:`で入れたコマンドにはshimsを作りません。
 `/opt/homebrew/bin`にリンクを作るformulaなら、このディレクトリを`PATH`に加えるとコマンド名だけで実行できます。
 今回の[`openssl@3`は`/opt/homebrew/bin`にリンクを作らない](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L172-L176)ので、上の例では実行ファイルを直接指定しました。
+
+:::details OpenSSLを使うCプログラムのビルド例（Homebrew本体なし）
+
+ビルドスクリプトで`brew --prefix openssl@3`を実行し、ヘッダファイルやライブラリの場所を調べている場合はどうでしょうか。
+Homebrew本体がないので、OpenSSLをインストールできても`brew --prefix`は使えません。
+
+mise 2026.11.16では、代わりに[`mise bootstrap packages where`](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L179-L196)を使えます。
+
+```shell
+mise bootstrap packages where brew:openssl@3
+```
+
+```text
+/opt/homebrew/opt/openssl@3
+```
+
+このパスを指定して、実際にOpenSSLを使うプログラムをビルドしてみました。
+
+追加検証には、Homebrewを入れずにmiseでOpenSSL 3.5.10をインストールしたVMを使いました。
+このVMにはAppleの開発ツールも入っていないため、[Zig 0.15.2](https://ziglang.org/download/)に付属するCコンパイラを使いました。
+
+次の内容を`version.c`に保存します。
+
+```c
+#include <openssl/crypto.h>
+#include <stdio.h>
+
+int main(void) {
+    puts(OpenSSL_version(OPENSSL_VERSION));
+    return 0;
+}
+```
+
+今回は`version.c`と同じディレクトリに`zig`というディレクトリを作り、そこにZigを展開しました。
+bashでOpenSSLのインストール先を調べ、`-I`でヘッダファイル、`-L`でライブラリを探す場所を指定します。
+
+```bash
+if openssl_dir=$(mise bootstrap packages where brew:openssl@3); then
+    zig/zig cc -I"$openssl_dir/include" version.c -L"$openssl_dir/lib" -lcrypto -o version && ./version
+fi
+```
+
+```text
+OpenSSL 3.5.10 1 Dec 2026
+```
+
+`DYLD_PRINT_LIBRARIES=1 ./version`で、実行時にどのライブラリを読み込むかも確認しました。
+一覧の中に、miseで入れた`/opt/homebrew/Cellar/openssl@3/3.5.10/lib/libcrypto.3.dylib`がありました。
+
+:::
 
 `[tools]`に書いたripgrepとjqは、dotfilesの配置後に`mise bootstrap --only tools`でインストールできます。
 この手順は普段使っているMacのmise 2026.11.16で試しました。
@@ -378,10 +479,22 @@ start_lab() (
 - zshの場合：`start_lab /bin/zsh -f`
 - bashの場合：`start_lab /bin/bash --noprofile --norc`
 
-新しく起動したシェルで次の2点を確認してから、以降の手順に進んでください。
+新しく起動したシェルで、検証用の一時ディレクトリと、miseが読み込んでいる設定を確認します。
 
-1. `echo "$LAB"`で、検証用の一時ディレクトリの場所を確認します。
-2. `mise config ls`で、普段使っている設定ファイルが一覧に含まれていないことを確認します。
+```shell
+echo "$LAB"
+mise config ls
+```
+
+bashで実行したときの出力です。
+
+```text
+/private/tmp/mise-local-dev.uEHxFCS8
+```
+
+表示されたのは`echo "$LAB"`の出力だけで、末尾の8文字は起動するたびに変わります。
+この時点ではまだ設定ファイルを用意していないので、bashとzshのどちらでも`mise config ls`の出力はありませんでした。
+`$LAB`が空だったり、普段使っている設定ファイルが表示されたりした場合は、ここで`exit`を実行して元のシェルに戻ってください。
 
 Finderの設定やログインシェルは、検証用のシェルを起動しても普段の環境と共通です。
 そのため、以降の手順では`--only`で適用する項目を絞ります。
@@ -580,11 +693,15 @@ bashとzshをそれぞれ対話シェルとして新しく起動し、`mise doct
 
 ### `.zshrc`をdotfilesで管理している場合
 
-では、`[dotfiles]`で`.zshrc`を配置するときにも、miseは`mise activate`の行を追記するのでしょうか。
+ここまでに紹介した`copy`と`symlink`は、どちらもリポジトリにあるファイルを手元に配置する方法です。
+一方、`mode = "track"`を指定すると、今使っているファイルをそのままの場所で編集し、変更履歴を残せます。
+履歴の保存方法は後編で紹介します。
+
+では、`.zshrc`全体をコピーする場合と、手元の`.zshrc`の履歴だけを管理する場合とで、`[bootstrap.mise_shell_activate]`による追記に違いはあるのでしょうか。
 VMで`zsh = true`のまま、`mise bootstrap --only dotfiles,mise-shell-activate`を実行して比べました。
 
 - `mode = "copy"`でファイル全体を配置すると、`~/.zshrc`の内容はコピー元と同じで、追記はありませんでした。
-- `mode = "track"`で履歴だけを管理すると、元の内容に加えて`eval "$(mise activate zsh)"`が入りました。
+- `mode = "track"`の場合は、miseが起動設定に従って元のファイルに`eval "$(mise activate zsh)"`を追記しました。
   もう一度実行しても、この行は増えませんでした。
 
 `.zshrc`全体を[dotfilesで配置する場合](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/shell.md#L150-L177)は、必要な起動設定もリポジトリ側の`.zshrc`に書いておきます。
@@ -650,7 +767,7 @@ defaults read com.apple.finder ShowPathbar
 | OSパッケージやデスクトップアプリケーション | [`[bootstrap.packages]`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/index.md) | 対応するHomebrewのformulaやcaskは、miseが`brew`コマンドを呼ばずに直接インストールする。`[tools]`と違い、ディレクトリを移動しても使うバージョンは切り替わらない |
 | 個人用の別のGitリポジトリ | [`[bootstrap.repos]`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/repos.md) | dotfilesを適用する前に指定した場所へcloneする。そのリポジトリのファイルをコピー元にも使える |
 | ログインシェル | [`[bootstrap.user]`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/shell.md) | ユーザーのログインシェルを変える。起動したシェルでmiseを使えるようにする`[bootstrap.mise_shell_activate]`とは別 |
-| ログイン時などに起動する処理 | [`[bootstrap.macos.launchd.agents]`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/launchd.md) | ユーザーのLaunchAgentを配置して読み込む。Finderの設定が移った後も、こちらは`bootstrap.macos`の下に書く |
+| ログイン時などに起動する処理 | [`[bootstrap.macos.launchd.agents]`](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/launchd.md) | ユーザーのLaunchAgentを配置して読み込む |
 
 なお、Finderの設定は[mise本体が扱う](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/settings-plugins.md#L57-L59)ので、実験的な機能を有効にする必要はありません。
 検証用のVMで`mise settings get experimental`を実行すると、`false`と表示されました。
@@ -792,6 +909,32 @@ Firefoxは[ブックマークや設定を本体とは別のプロファイルに
 ほかの設定やアプリケーションのデータについては確認していません。
 
 :::
+
+### 引き継いだアプリケーションは`upgrade`で更新できるか
+
+手動で入れたFirefox 161.0を引き継ぐと、miseの`status`には161.0.1と表示されました。
+では、もう一度`apply`を実行したり、`upgrade`で更新したりすると、Firefox本体も161.0.1に変わるのでしょうか。
+
+今度はHomebrewを入れていないVMにFirefox 161.0を手動で入れ、`adopt = true`を指定しました。
+Firefoxを起動しないまま、mise 2026.11.16とbashで次の操作を順に試しました。
+検証では確認を省くため、各コマンドに`--yes`を付けています。
+
+| 実行したコマンド | miseの判定 | Firefox本体のバージョン |
+| --- | --- | --- |
+| `mise bootstrap packages apply brew-cask:firefox` | インストール済みとして登録 | 161.0 |
+| 同じ`apply`をもう一度実行 | `already installed` | 161.0 |
+| `mise bootstrap packages upgrade brew-cask:firefox` | `already up to date` | 161.0 |
+
+どの操作の後も、`status`の表示は`161.0.1  installed (auto-updates)`のままでした。
+一方、`Info.plist`を次のコマンドで確認すると、いずれも`161.0`と表示されました。
+
+```shell
+plutil -extract CFBundleShortVersionString raw /Applications/Firefox.app/Contents/Info.plist
+```
+
+Firefoxの実行ファイルのSHA-256も変わっていません。
+[mise 2026.11.16の実装](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/cask/mod.rs#L116-L155)では、インストール記録とcaskのバージョンが一致すると、本体のバージョンを比べる前に更新不要と判定する場合があります。
+今回はFirefox自身の自動更新までは試していません。
 
 ### 設定ファイルは引き続きchezmoiで管理する
 

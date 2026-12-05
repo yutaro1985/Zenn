@@ -35,7 +35,7 @@ macOS付属のbash 3.2.57（`/bin/bash`）とzsh 5.9（`/bin/zsh`）の両方で
 
 miseでは、`config.toml`のどこにパッケージを書いたかによって更新方法が変わります。
 前編では、CLIのバージョンを`[tools]`に、Mac全体で使うライブラリやGUIアプリケーションを`[bootstrap.packages]`に書きました。
-次の例は前編で使った設定の抜粋です。
+次の例は、新しいMacにHomebrewを入れず、ripgrepとjqをどちらもmiseで管理する場合の設定です。
 
 ```toml
 [tools]
@@ -59,6 +59,8 @@ Apple Silicon Macでは、Homebrew本体をインストールしなくても、�
 formulaやcaskの更新には`mise bootstrap packages upgrade`を使います。
 ただし、Firefoxのように自動更新するアプリケーションが起動中の場合、miseはそのアプリケーションを置き換えません[^existing-cask]。
 Homebrewでインストールしたcaskの更新には、引き続きHomebrewを使います。
+また、手動で入れたFirefoxを`adopt = true`で引き継いだところ、本体は161.0でしたが、miseは更新不要と判定しました。
+前編の「引き継いだアプリケーションは`upgrade`で更新できるか」で、miseの表示と実際のバージョンを比較しています。
 
 では、Homebrewで入れたformulaは、miseで更新できるのでしょうか。
 
@@ -87,9 +89,15 @@ Homebrewとmiseは[同じ`/opt/homebrew`にformulaをインストールします
 
 ## 不要になったパッケージを削除する
 
-`[bootstrap.packages]`から不要なパッケージの記述を消しても、インストール済みのformulaやcaskはMacに残ります。
-Macからも削除したい場合は、`mise bootstrap packages prune`を使います。
-ただし、Homebrewとmiseを併用している場合は、formulaとcaskで削除の対象が異なります。
+Homebrewでは、インストールしたいパッケージをBrewfileに書いておくと、`brew bundle`でまとめてインストールできます。
+前編では、Brewfileに書いていたripgrepとjqのうち、ripgrepだけをmiseの`[tools]`に移す例も紹介しました。
+プロジェクトごとにバージョンを切り替えたいCLIだけを移せば、それ以外のパッケージは今までどおりHomebrewで管理できます。
+
+このように一部のパッケージを移すだけなら、`mise bootstrap packages prune`を実行する必要はありません。
+`[bootstrap.packages]`からパッケージの記述を消した場合も、インストール済みのformulaやcaskはMacに残ります。
+
+不要になったパッケージをMacからも削除するときに使うのが`prune`です。
+では、miseは何をもとに削除候補を選ぶのでしょうか。
 
 ### formulaとcaskの削除候補を確認する
 
@@ -97,37 +105,47 @@ miseはHomebrewでインストールしたformulaも削除候補に含めます�
 Brewfileに残したパッケージも例外ではありません。
 まずは`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください[^mac-native]。
 
-miseは[削除候補を選ぶ際に](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L235-L244)、現在の設定と、miseが追跡している信頼済みの設定ファイルを参照します。
+miseは[削除候補を選ぶ際に](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L235-L244)、現在の設定と、追跡している信頼済みの設定ファイルを参照します。
+このとき、miseが調べるのは`[bootstrap.packages]`の指定です。
 リンク済みのformulaのうち、次の両方に当てはまるものが削除候補になります。
 
-- どの設定ファイルにも、そのformulaをインストールする指定がない
-- 設定ファイルに書いたほかのformulaやcaskも、そのformulaに依存していない
+- どの設定ファイルの`[bootstrap.packages]`にも、対象のformulaを指定していない
+- `[bootstrap.packages]`に指定したほかのformulaやcaskが、対象のformulaに依存していない
 
 caskの削除候補を確認するには、`mise bootstrap packages prune --manager brew-cask --dry-run`を実行します。
 formulaの場合と違い、miseはHomebrewで管理しているcaskを削除しません。
 
 ### Brewfileに残したパッケージも削除候補になるのか
 
-Homebrewには、インストールしたいパッケージをBrewfileに列挙して、`brew bundle`でまとめてインストールする方法があります。
-前編では、Brewfileに書いていたripgrepとjqのうち、ripgrepだけをmiseの`[tools]`に移しました。
+Homebrewで引き続き管理したいjqを、Brewfileに残すだけでよいのでしょうか。
+また、冒頭の例のように`[tools]`にもjqを書いておくと、結果は変わるのでしょうか。
 
-このとき、Homebrewで引き続き管理したいjqも、miseの`prune`で削除候補に入るのでしょうか。
 Homebrew 7.0.12を入れたVMで、Brewfileに`brew "jq"`だけを書いて`brew bundle`を実行しました。
-bashでmise 2026.11.16を使い、グローバル設定の`[bootstrap.packages]`に`brew:jq`を書いた場合と書かなかった場合で、次のコマンドの出力を比べました。
+次に、mise 2026.11.16のグローバル設定を3通り用意し、bashで次のコマンドを実行しました。
 
 ```shell
 mise bootstrap packages prune --manager brew --dry-run
 ```
 
-`brew:openssl@3`だけを書いた場合、jqだけでなく、[jqが使うライブラリのoniguruma](https://formulae.brew.sh/formula/jq)も削除候補に入りました。
+どの設定でも`[bootstrap.packages]`には`brew:openssl@3`を指定し、jqの指定だけを変えました。
+jq本体と、[jqが使うライブラリのoniguruma](https://formulae.brew.sh/formula/jq)が削除候補に入るかを比較した結果が次の表です。
+
+| `[tools]`の指定 | `[bootstrap.packages]`の指定 | 削除候補 |
+| --- | --- | --- |
+| なし | `brew:openssl@3`のみ | jqとoniguruma |
+| `jq = "1.8.2"` | `brew:openssl@3`のみ | jqとoniguruma |
+| なし | `brew:openssl@3`と`brew:jq` | なし |
+
+`brew:jq`を指定しなかった場合は、`[tools]`にjqを書いても次の2行が表示されました。
 
 ```text
 remove brew:jq@1.8.2
 remove brew:oniguruma@6.9.10
 ```
 
-今度はグローバル設定の`[bootstrap.packages]`に`"brew:jq" = { os = "macos" }`を追加しました。
-onigurumaを個別に指定しなくても、jqとonigurumaの両方が削除候補から外れました。
+`[tools]`で指定するのは、miseで使うCLIのバージョンです。
+同じ名前のformulaをHomebrewで入れていても、その指定だけでは削除候補から外れません。
+一方、`[bootstrap.packages]`に`"brew:jq" = { os = "macos" }`を追加すると、依存先のonigurumaも削除候補から外れました。
 
 ### 別のプロジェクトの`mise.toml`も削除候補の判定に使うのか
 
@@ -219,10 +237,22 @@ start_lab() (
 - zshの場合：`start_lab /bin/zsh -f`
 - bashの場合：`start_lab /bin/bash --noprofile --norc`
 
-新しく起動したシェルで次の2点を確認してから、以降の手順に進んでください。
+新しく起動したシェルで、検証用の一時ディレクトリと、miseが読み込んでいる設定を確認します。
 
-1. `echo "$LAB"`で、検証用の一時ディレクトリの場所を確認します。
-2. `mise config ls`で、普段使っている設定ファイルが一覧に含まれていないことを確認します。
+```shell
+echo "$LAB"
+mise config ls
+```
+
+bashで実行したときの出力です。
+
+```text
+/private/tmp/mise-local-dev.dzOPGAiz
+```
+
+表示されたのは`echo "$LAB"`の出力だけで、末尾の8文字は起動するたびに変わります。
+この時点ではまだ設定ファイルを用意していないので、bashとzshのどちらでも`mise config ls`の出力はありませんでした。
+`$LAB`が空だったり、普段使っている設定ファイルが表示されたりした場合は、ここで`exit`を実行して元のシェルに戻ってください。
 
 検証用のシェルでも、`/opt/homebrew`や`/Applications`は普段使っているMacと共通です。
 ここでは`mise bootstrap packages upgrade`や`mise bootstrap packages prune`を実行しないでください。
@@ -478,6 +508,12 @@ untracked
 
 ### `mode = "track"`で変更履歴を残す
 
+すでにGitで管理しているファイルにシンボリックリンクを張っていれば、リンクを通して編集した内容をそのままコミットできます。
+こうしたファイルまで`track`に切り替える必要はありません。
+
+一方、Gitの作業ツリーの外にあるファイルを今の場所で編集しながら履歴を残したい場合は、`mode = "track"`を使えます。
+`mise dotfiles save`を実行すると、miseがその時点の内容を履歴用のGitリポジトリに保存します。
+
 ここでは2台のMacの代わりに、同じMac上に環境AとBを用意しました。
 環境ごとに設定、データ、キャッシュ、状態の保存先を分けています。
 
@@ -515,7 +551,9 @@ printf '%s\n' 'example log' > "$XDG_CONFIG_HOME/mise/files/test.log"
 ```
 
 環境AとBの両方で、miseが各環境の`files`ディレクトリを追跡し、`*.log`を履歴から除外するように設定しました。
-今回は自動保存用のサービスを使わずに、変更履歴の保存、同期、手元のファイルへの反映をそれぞれ手動で行います。
+miseには[変更を自動で保存するサービス](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/history.md#automatic-saves)もありますが、今回は使いません。
+履歴を手元に保存する操作と、ほかのMacと履歴を共有する操作は別です。
+どの操作でどのファイルが変わるかを確認するため、[同期方法にも`manual`を指定しました](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L144-L155)。
 
 ### 履歴に残すファイルを確認する
 
@@ -658,22 +696,60 @@ cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 ブランチを分けてもリポジトリの公開範囲は変わりません。
 miseは過去に保存した内容もリモートに送るので、履歴の共有には非公開リポジトリを使ってください。
 
-以下は、これまでの手順とは別に試した例です。
-検証用に環境AとBを作り直し、`SETUP_REPO`にローカルのbareリポジトリのパスを指定しました。
-`main`に置いた`config.toml`の`[settings]`には、先ほどと同じく`history.sync = "manual"`を指定します。
-まず、両方の環境でこの設定を取り込みます。
+先ほどはBで作業を終えました。
+ここからは別のリポジトリを使うので、いったん`exit`で元のシェルに戻ります。
+前半で定義した`start_lab`を使って、新しいシェルを起動してください。
 
-```shell
-mise bootstrap --adopt "$SETUP_REPO" --only dotfiles
+:::details mainブランチの準備と環境A・Bへの取り込み（bash・zsh共通）
+
+`start_lab`で起動した直後のシェルで、`mise config ls`に何も表示されないことを確認します。
+今回は、設定と履歴を共有するためのbareリポジトリを`$LAB/setup.git`に作ります。
+まず、`$LAB/origin`で`config.toml`と`.gitignore`をコミットし、`main`をpushします。
+
+```bash
+SETUP_REPO="$LAB/setup.git"
+git init --bare -b main "$SETUP_REPO"
+git -C "$LAB/origin" init -b main
+printf '%s\n' '[settings]' 'history.notify = false' 'history.sync = "manual"' > "$LAB/origin/config.toml"
+printf '%s\n' 'files/' 'config.local.toml' 'conf.d/*.local.toml' > "$LAB/origin/.gitignore"
+git -C "$LAB/origin" add config.toml .gitignore
+git -C "$LAB/origin" -c user.name=Example -c user.email=reader@example.invalid commit -m "Set up mise"
+git -C "$LAB/origin" push "$SETUP_REPO" main
 ```
 
-各環境の`conf.d/tracking.local.toml`に、先ほどと同じく`files`を追跡し、`*.log`を除外する設定を書きます。
-`main`でこれらを管理しないように、`files/`と`conf.d/*.local.toml`を`.gitignore`に追加しました。
+`files/`の中身は履歴用のブランチで管理します。
+また、miseが同期先を書き込む`config.local.toml`と、環境ごとに作る`conf.d/*.local.toml`も`main`には含めません。
 
-まずは環境Aの`files`に`ripgreprc`と`test.log`を置き、変更を保存します。
-続いて、`mise dotfiles status`で手元の履歴の保存先を確認します。
+新しいシェルでもう一度`use_machine`を定義し、AとBの両方に`main`の設定を取り込みます。
+`files`のパスは環境ごとに異なるので、追跡するディレクトリと除外するファイルはそれぞれの`conf.d/tracking.local.toml`に書きます。
 
-```shell
+```bash
+use_machine() {
+    export XDG_CONFIG_HOME="$LAB/$1/config"
+    export XDG_DATA_HOME="$LAB/$1/data"
+    export XDG_CACHE_HOME="$LAB/$1/cache"
+    export XDG_STATE_HOME="$LAB/$1/state"
+}
+
+for machine in hist-a hist-b; do
+    use_machine "$machine"
+    mise bootstrap --adopt "$SETUP_REPO" --only dotfiles
+    mkdir -p "$XDG_CONFIG_HOME/mise/conf.d"
+    printf '[dotfiles]\n"%s/files" = { mode = "track", exclude = ["*.log"] }\n' \
+        "$XDG_CONFIG_HOME/mise" > "$XDG_CONFIG_HOME/mise/conf.d/tracking.local.toml"
+done
+```
+
+:::
+
+準備が終わったら、Aに切り替えて`ripgreprc`と`test.log`を作ります。
+変更を保存したら、`mise dotfiles status`で手元の履歴の保存先を確認します。
+
+```bash
+use_machine hist-a
+mkdir -p "$XDG_CONFIG_HOME/mise/files"
+printf '%s\n' '--smart-case' > "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+printf '%s\n' 'example log' > "$XDG_CONFIG_HOME/mise/files/test.log"
 mise dotfiles save
 mise dotfiles status | sed -n '/Local history:/p'
 ```
@@ -704,17 +780,47 @@ mise dotfiles origin set --branch mise-history --sync manual "$SETUP_REPO"
 
 `git --git-dir`で手元の履歴用リポジトリを指定したので、`refs/heads/main`はそのリポジトリの`main`を指します。
 
-Bでは、設定用の作業ツリーを`main`のままにして、`?ref=`で復元元のブランチを指定します。
-`mise-history`には`.mise-history/format.toml`があるので、miseは[履歴用のリポジトリに変更履歴を取り込み、追跡中のファイルを復元します](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L142-L161)。
+次に、Bで`?ref=mise-history`を指定して、Aで保存した`ripgreprc`を復元します。
+`mise-history`には`.mise-history/format.toml`があるので、[miseはこのブランチを手元の履歴用リポジトリに取り込みます](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L152-L165)。
+設定用の作業ツリーで`main`から`mise-history`に切り替えるわけではありません。
 
-```shell
+```bash
+use_machine hist-b
 mise bootstrap --adopt "$SETUP_REPO?ref=mise-history" --only dotfiles
+cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 ```
 
-Bに`ripgreprc`が復元され、除外した`test.log`はありませんでした。
-その後、Aで`--line-number`を追加して`save`と`sync`を実行しました。
-Bでは`sync`の後もファイルは元のままで、`pull`を実行すると`--line-number`が加わりました。
-この間、`main`のコミットもAとBの`config.toml`も変わりませんでした。
+Bでも`files`を追跡する設定が必要なのでしょうか。
+Bに`conf.d/tracking.local.toml`を用意した場合と、用意しなかった場合を比べました。
+
+| Bの追跡設定 | `--adopt`の結果 | Bの`files/ripgreprc` |
+| --- | --- | --- |
+| あり | 終了コード0、復元は1件 | `--smart-case`が入っていた |
+| なし | 終了コード0、復元は0件 | ファイルがなかった |
+
+bashとzshで同じ結果になりました。
+どちらの条件でも、除外した`test.log`はありませんでした。
+今回のように追跡設定を`main`に含めない場合は、復元先でも先に追跡するファイルを指定しておきます。
+`--adopt`が正常に終了しただけでは、ファイルを復元できたかどうかまでは分かりません。
+
+最後に、追跡設定を用意した環境で、Aの変更がどのタイミングでBに反映されるかを確認しました。
+
+```bash
+use_machine hist-a
+printf '%s\n' '--line-number' >> "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+mise dotfiles save
+mise dotfiles sync
+
+use_machine hist-b
+mise dotfiles sync
+cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+mise dotfiles pull
+cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
+```
+
+Bで`sync`を実行した直後は`--smart-case`だけでしたが、`pull`を実行すると`--line-number`が加わりました。
+AとBの設定用の作業ツリーは、どちらも`main`のままでした。
+`main`のコミットと両環境の`config.toml`に変更はありませんでした。
 
 検証を終えたら、`exit`で元のシェルに戻ります。
 
