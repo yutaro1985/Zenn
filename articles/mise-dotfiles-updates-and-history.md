@@ -25,6 +25,7 @@ macOS付属のbash 3.2.57（`/bin/bash`）とzsh 5.9（`/bin/zsh`）の両方で
 
 一方、Homebrewとmiseを併用する場合の検証には、Apple Silicon Mac上に用意したmacOS 26.6.2（arm64）の仮想マシン（VM）を使いました。
 このVMではHomebrew 7.0.12と[mise 2026.11.16](https://github.com/jdx/mise/releases/tag/v2026.11.16)を使い、bashでコマンドを実行しています。
+ホームディレクトリからの相対パスで追跡設定を共有する例は、同じOSの別のVMでmise 2026.11.14を使い、bashとzshで試しました。
 
 パッケージの更新や削除は、Macにインストールしてあるツールやアプリケーションに影響します。
 この後の更新や削除を試す場合は、普段使っているMacとは別に検証環境を用意してください。
@@ -85,7 +86,7 @@ Homebrewとmiseは[同じ`/opt/homebrew`にformulaをインストールします
 | インストール済みのパッケージや開発ツール | `mise bootstrap --upgrade` | miseはパッケージの固定バージョンやツールの指定範囲に従って更新する。設定リポジトリの新しいコミットは取り込まない |
 | mise本体 | `mise bootstrap --self-update` | miseは自身を更新してから、再度bootstrapを実行する。Homebrewなどでmiseを入れた場合は、そのパッケージマネージャーで更新する |
 
-今回は`mise bootstrap --upgrade`と`mise bootstrap --self-update`は実行していません。
+今回は`mise bootstrap --upgrade`と`mise bootstrap --self-update`を実行していません。
 
 ## 不要になったパッケージを削除する
 
@@ -117,7 +118,7 @@ formulaの場合と違い、miseはHomebrewで管理しているcaskを削除し
 
 ### Brewfileに残したパッケージも削除候補になるのか
 
-Homebrewで引き続き管理したいjqを、Brewfileに残すだけでよいのでしょうか。
+Homebrewで引き続き管理するjqは、Brewfileに残しておけば削除候補から外れるのでしょうか。
 また、冒頭の例のように`[tools]`にもjqを書いておくと、結果は変わるのでしょうか。
 
 Homebrew 7.0.12を入れたVMで、Brewfileに`brew "jq"`だけを書いて`brew bundle`を実行しました。
@@ -208,10 +209,22 @@ origin/
 - `jq`：miseの出力（JSON）の絞り込み
 
 次に、今開いているbashかzshで、以下の関数を定義します。
-`start_lab`は呼び出すたびに一時ディレクトリを作り、新しく起動するシェルにだけ検証用の設定を渡します。
-miseのshimにリンクを張って試したところ、検証用のシェルではmacOS付属のjqに切り替わりました。
-そこで、`mise which jq`で実行ファイルの場所を調べてからシェルを起動します。
-miseで管理していない場合は、`/usr/bin/which jq`の結果を使います。
+`start_lab`は呼び出すたびに一時ディレクトリを作り、その中で新しいシェルを起動します。
+検証用のシェルを起動するときにだけ使うコマンドと環境変数を表にまとめました。
+
+| 指定 | 目的 |
+| --- | --- |
+| `env -i`、`PATH` | 元のシェルの環境変数を引き継がず、検証用のコマンドとmacOS付属のコマンドを使う |
+| `XDG_CONFIG_HOME`などの`XDG_*` | 設定ファイル、ツール、キャッシュ、変更履歴を一時ディレクトリに保存する |
+| `MISE_SYSTEM_CONFIG_DIR`、`MISE_SYSTEM_DATA_DIR`、`MISE_TMP_DIR` | miseがシステム共通の設定やデータを探す場所と、一時ファイルの保存先を変更する |
+| [`MISE_CEILING_PATHS`](https://github.com/jdx/mise/blob/v2026.11.14/settings.toml#L432-L447) | miseが親ディレクトリをさかのぼって設定を探すときに、`$LAB`で探索を打ち切る |
+| `GIT_CONFIG_NOSYSTEM`、`GIT_CONFIG_GLOBAL`、`GIT_TERMINAL_PROMPT` | Gitのシステム設定と個人設定を読み込まず、端末での認証プロンプトも無効にする |
+
+ここで注意したいのが、miseでjqを管理している場合です。
+miseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.md#L73-L84)は、コマンドを実行するたびに、そのディレクトリの設定に応じて実行ファイルを選びます。
+検証用のシェルでは普段の設定を読み込まないので、shimにリンクを張って試すと、`PATH`上にあるmacOS付属のjqが起動しました。
+そこで、シェルを切り替える前に`mise which jq`でjqの実行ファイルを調べ、そのファイルに直接リンクを張ります。
+miseでjqを管理していない場合は、`/usr/bin/which jq`の結果を使います。
 
 ```bash
 start_lab() (
@@ -298,7 +311,17 @@ cd "$LAB/new/check"
 mise bootstrap --adopt "$LAB/origin" --only tools --dry-run
 ```
 
-初回のdry-runでは`git clone`の予定だけが表示されます。
+bashで実行したときの出力です。
+
+```text
+Would run: git clone /private/tmp/mise-local-dev.ETliT2MN/origin /private/tmp/mise-local-dev.ETliT2MN/new/config/mise
+```
+
+初回はまだ設定リポジトリをcloneしていないので、miseはツールのインストール予定までは表示できません。
+bashとzshのどちらでも、`Would run: git clone`の後に、clone元の`$LAB/origin`とclone先の`$LAB/new/config/mise`が順に表示されました。
+どちらのパスも、先ほど`echo "$LAB"`で確認した一時ディレクトリの下にあることを確認してください。
+この時点では、まだclone先のディレクトリはできていません。
+
 続いてripgrepをインストールします。
 
 ```shell
@@ -721,7 +744,7 @@ git -C "$LAB/origin" push "$SETUP_REPO" main
 また、miseが同期先を書き込む`config.local.toml`と、環境ごとに作る`conf.d/*.local.toml`も`main`には含めません。
 
 新しいシェルでもう一度`use_machine`を定義し、AとBの両方に`main`の設定を取り込みます。
-`files`のパスは環境ごとに異なるので、追跡するディレクトリと除外するファイルはそれぞれの`conf.d/tracking.local.toml`に書きます。
+今回はAとBで`$XDG_CONFIG_HOME`が異なるため、それぞれの`conf.d/tracking.local.toml`に`files`の絶対パスと除外するファイルを書きます。
 
 ```bash
 use_machine() {
@@ -770,8 +793,21 @@ git --git-dir "$LOCAL_HISTORY" rev-parse --is-bare-repository
 
 どちらのシェルでも`true`と表示され、履歴の保存先がbareリポジトリだと確認できました。
 
-設定用の`main`と手元の履歴には共通のコミットがありません。
-そこで、初回だけGitで手元の履歴を`mise-history`ブランチにpushし、以降はこのブランチをmiseの同期先にします。
+設定用の`main`と手元の履歴には共通のコミットがないので、履歴の同期には別のブランチを使います。
+では、`mise dotfiles origin set`で、まだ作っていない`mise-history`ブランチを指定できるのでしょうか。
+
+手元に空のbareリポジトリと、設定用の`main`だけがあるbareリポジトリを用意しました。
+どちらも`mise dotfiles origin set`に`--branch mise-history --sync manual`を付けて、実行結果を比べました。
+
+| リモートにあるブランチ | 実行結果 |
+| --- | --- |
+| なし | miseが`mise-history`を作成し、手元の履歴をpushした（終了コード0） |
+| `main`のみ | `mise-history`がないというエラーで停止した（終了コード1） |
+
+bashとzshで同じ結果になりました。
+[すでにブランチがあるリポジトリでは、同期先のブランチをあらかじめ作っておく必要があります](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L405-L414)。
+
+今回の`$SETUP_REPO`には設定用の`main`があるので、初回だけGitで手元の履歴を`mise-history`にpushしてから、miseの同期先に指定します。
 
 ```shell
 git --git-dir "$LOCAL_HISTORY" push "$SETUP_REPO" refs/heads/main:refs/heads/mise-history
@@ -781,7 +817,8 @@ mise dotfiles origin set --branch mise-history --sync manual "$SETUP_REPO"
 `git --git-dir`で手元の履歴用リポジトリを指定したので、`refs/heads/main`はそのリポジトリの`main`を指します。
 
 次に、Bで`?ref=mise-history`を指定して、Aで保存した`ripgreprc`を復元します。
-`mise-history`には`.mise-history/format.toml`があるので、[miseはこのブランチを手元の履歴用リポジトリに取り込みます](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L152-L165)。
+miseは[ブランチに`.mise-history/format.toml`があるかどうか](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L42-L44)で、履歴を保存したリポジトリかどうかを判別します。
+今回は`mise-history`にこのファイルがあるので、[miseはこのブランチを手元の履歴用リポジトリに取り込みます](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L152-L165)。
 設定用の作業ツリーで`main`から`mise-history`に切り替えるわけではありません。
 
 ```bash
@@ -802,6 +839,37 @@ bashとzshで同じ結果になりました。
 どちらの条件でも、除外した`test.log`はありませんでした。
 今回のように追跡設定を`main`に含めない場合は、復元先でも先に追跡するファイルを指定しておきます。
 `--adopt`が正常に終了しただけでは、ファイルを復元できたかどうかまでは分かりません。
+
+:::details mainブランチで追跡設定を共有する場合（bash・zsh共通）
+
+前半の`mode = "copy"`の例では、`variants`の`target`に`{{ xdg_config_home }}`を使ってコピー先を指定できました。
+ところが、[`mode = "track"`では`target`を指定できません](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/reference.md#L79-L90)。
+また、[miseは`[dotfiles]`のキーに書いたテンプレートを展開しません](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/managed.md#L633-L660)。
+
+実際に、`variants`の`target`に`{{ xdg_config_home }}/mise/files`を指定した場合と、同じ文字列をキーに書いた場合を試しました。
+どちらも`mise dotfiles paths`で`invalid`と表示され、`ripgreprc`を追跡できませんでした。
+
+一方、どのMacでもホームディレクトリから見たパスが同じなら、次の設定を`main`の`config.toml`に書いて共有できます。
+
+```toml
+[dotfiles]
+"~/.config/mise/files" = { mode = "track", exclude = ["*.log"] }
+```
+
+ここでは、1台のVMでAとBの環境を切り替えています。
+Aで履歴を保存した後、`~/.config/mise`を別の場所に移し、B用に履歴の保存先を切り替えました。
+そのうえで、Bで`main`を取得する方法を2通り試しました。
+
+| Bで`main`を取得する方法 | 続けて`?ref=mise-history`を指定して`--adopt`を実行した結果 |
+| --- | --- |
+| `mise bootstrap --adopt`で取り込む | AとBの履歴に共通のコミットがなく、復元前に停止した |
+| `git clone`で取得する | `ripgreprc`だけを復元できた |
+
+`mise bootstrap --adopt`で`main`を取り込むと、miseはBにも`before bootstrap`というコミットを作りました。
+一方、`git clone`で`main`を取得した場合は、Bに`conf.d/tracking.local.toml`を用意しなくても、`ripgreprc`の中身はAと同じ`--smart-case`になりました。
+bashとzshで結果は同じでした。
+
+:::
 
 最後に、追跡設定を用意した環境で、Aの変更がどのタイミングでBに反映されるかを確認しました。
 
@@ -828,7 +896,7 @@ AとBの設定用の作業ツリーは、どちらも`main`のままでした。
 
 今回は、Macの開発環境をセットアップした後で、パッケージや設定ファイルを変更してみました。
 
-miseを使ってHomebrewでインストールしたformulaを更新できました。
+Homebrewでインストールしたformulaをmiseで更新できました。
 一方、Brewfileに残したパッケージまで`prune`の削除候補に入ることがありました。
 Homebrewとmiseを併用するなら、削除する前に`--dry-run`で候補を確認しておきたいところです。
 
@@ -839,7 +907,7 @@ Homebrewとmiseを併用するなら、削除する前に`--dry-run`で候補を
 `mise dotfiles sync`で履歴を同期した後、`mise dotfiles pull`で手元のファイルに反映します。
 同じ箇所を両方で編集した場合も、差分を見てからどちらの変更を残すか選べました。
 
-[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日です（日本時間）。
+[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日・7日です（日本時間）。
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
 [^from]: [Bootstrap from a repository（mise 2026.11.14）](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md)

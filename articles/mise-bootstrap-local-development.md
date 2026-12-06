@@ -450,10 +450,22 @@ macOS 27.2.1（arm64）付属のbash 3.2.57（`/bin/bash`）とzsh 5.9（`/bin/z
 - `jq`：miseの出力（JSON）の絞り込み
 
 次に、今開いているbashかzshで、以下の関数を定義します。
-`start_lab`は呼び出すたびに一時ディレクトリを作り、新しく起動するシェルにだけ検証用の設定を渡します。
-miseのshimにリンクを張って試したところ、検証用のシェルではmacOS付属のjqに切り替わりました。
-そこで、`mise which jq`で実行ファイルの場所を調べてからシェルを起動します。
-miseで管理していない場合は、`/usr/bin/which jq`の結果を使います。
+`start_lab`は呼び出すたびに一時ディレクトリを作り、その中で新しいシェルを起動します。
+検証用のシェルを起動するときにだけ使うコマンドと環境変数を表にまとめました。
+
+| 指定 | 目的 |
+| --- | --- |
+| `env -i`、`PATH` | 元のシェルの環境変数を引き継がず、検証用のコマンドとmacOS付属のコマンドを使う |
+| `XDG_CONFIG_HOME`などの`XDG_*` | 設定ファイル、ツール、キャッシュ、変更履歴を一時ディレクトリに保存する |
+| `MISE_SYSTEM_CONFIG_DIR`、`MISE_SYSTEM_DATA_DIR`、`MISE_TMP_DIR` | miseがシステム共通の設定やデータを探す場所と、一時ファイルの保存先を変更する |
+| [`MISE_CEILING_PATHS`](https://github.com/jdx/mise/blob/v2026.11.14/settings.toml#L432-L447) | miseが親ディレクトリをさかのぼって設定を探すときに、`$LAB`で探索を打ち切る |
+| `GIT_CONFIG_NOSYSTEM`、`GIT_CONFIG_GLOBAL`、`GIT_TERMINAL_PROMPT` | Gitのシステム設定と個人設定を読み込まず、端末での認証プロンプトも無効にする |
+
+ここで注意したいのが、miseでjqを管理している場合です。
+miseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.md#L73-L84)は、コマンドを実行するたびに、そのディレクトリの設定に応じて実行ファイルを選びます。
+検証用のシェルでは普段の設定を読み込まないので、shimにリンクを張って試すと、`PATH`上にあるmacOS付属のjqが起動しました。
+そこで、シェルを切り替える前に`mise which jq`でjqの実行ファイルを調べ、そのファイルに直接リンクを張ります。
+miseでjqを管理していない場合は、`/usr/bin/which jq`の結果を使います。
 
 ```bash
 start_lab() (
@@ -551,8 +563,18 @@ cd "$LAB/new/check"
 mise bootstrap --adopt "$LAB/origin" --only tools --dry-run
 ```
 
-初回はまだclone先がないので、dry-runには`git clone`の予定しか出ません。
-そこで、まず`--only tools`で設定リポジトリを取り込み、ツールを使えるようにします。
+bashで実行したときの出力です。
+
+```text
+Would run: git clone /private/tmp/mise-local-dev.LplI2fIC/origin /private/tmp/mise-local-dev.LplI2fIC/new/config/mise
+```
+
+初回はまだ設定リポジトリをcloneしていないので、miseはツールのインストール予定までは表示できません。
+bashとzshのどちらでも、`Would run: git clone`の後に、clone元の`$LAB/origin`とclone先の`$LAB/new/config/mise`が順に表示されました。
+どちらのパスも、先ほど`echo "$LAB"`で確認した一時ディレクトリの下にあることを確認してください。
+この時点では、まだclone先のディレクトリはできていません。
+
+続いて、`--dry-run`を外して設定リポジトリを取り込み、ripgrepをインストールします。
 `--only tools`ではdotfilesを配置しません。
 
 初回のインストールについては、`rg`が入っていない検証用のVM（macOS 26.6.2、arm64）でも試しました。
@@ -846,11 +868,15 @@ bashとzshのどちらでも、出力は`rg`の1行だけでした。
 Brewfileから`brew "ripgrep"`を削除しても、Homebrewで入れたripgrepは残っています。
 `mise exec`で`rg`を実行するときだけ、miseで入れたripgrepを使うようになりました。
 
-ただし、Brewfileにjqを残しただけでは、`mise bootstrap packages prune`で削除候補に入ることがあります。
-miseはリンク済みのformulaのうち、`[bootstrap.packages]`に指定がなく、ほかの指定済みパッケージも依存していないものを削除候補にします。
+今回のように一部のパッケージだけをmiseに移す場合、`mise bootstrap packages prune`を実行する必要はありません。
+**Brewfileに残したパッケージも削除候補に入ることがあります。**
 
-実際に`mise bootstrap packages prune --manager brew --dry-run`で確認すると、jqとその依存先のonigurumaが候補に入りました。
-後編では、別のプロジェクトの`mise.toml`に`brew:jq`を書いた場合も含めて、削除候補がどう変わるかを紹介します。
+不要なパッケージを削除したいときは、まず`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください。
+使い続けたいパッケージが削除候補に含まれていたら、削除は見送ってください。
+
+実際に試したところ、Brewfileに残したjqとその依存先のonigurumaが削除候補に入りました。
+`[tools]`にjqを指定しても結果は変わりませんでしたが、`[bootstrap.packages]`に`brew:jq`を指定すると、両方とも候補から外れました。
+後編では、別のプロジェクトの`mise.toml`に`brew:jq`を書いた場合も含めて、miseが何をもとに削除候補を選ぶのかを紹介します。
 
 Homebrewでインストールしたパッケージをmiseで管理したい場合、formulaとcaskでは移行の手順が異なります。
 
@@ -934,7 +960,19 @@ plutil -extract CFBundleShortVersionString raw /Applications/Firefox.app/Content
 
 Firefoxの実行ファイルのSHA-256も変わっていません。
 [mise 2026.11.16の実装](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/cask/mod.rs#L116-L155)では、インストール記録とcaskのバージョンが一致すると、本体のバージョンを比べる前に更新不要と判定する場合があります。
-今回はFirefox自身の自動更新までは試していません。
+
+では、Firefox自身の自動更新が働くと、`status`の表示も変わるのでしょうか。
+
+Homebrewを入れていない別のVMで、同じようにFirefox 161.0を引き継ぎました。
+検証用のプロファイルで[Firefoxが更新を確認する間隔](https://firefox-source-docs.mozilla.org/toolkit/mozapps/update/docs/Concepts.html)（`app.update.interval`）を60秒に設定してから、Firefoxを起動しました。
+
+Firefoxが161.0.1を自動でダウンロードし、再起動すると本体のバージョンも161.0.1に変わりました。
+更新履歴には`succeeded`と記録され、実行ファイルのSHA-256も変わりました。
+
+一方、更新の前後で`status`の表示は`161.0.1  installed (auto-updates)`のままでした。
+miseのインストール記録（`.mise-cask.toml`）のSHA-256も変わっていません。
+[自動更新するアプリケーションでは、miseが記録したバージョンと本体のバージョンは必ずしも一致しません](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L139-L153)。
+実際にどのバージョンを使っているか知りたいときは、アプリケーション側で確認してください。
 
 ### 設定ファイルは引き続きchezmoiで管理する
 
@@ -965,7 +1003,7 @@ Apple Silicon Macで必要なパッケージがmiseの対応範囲に収まれ�
 今回はripgrepの設定ファイルも一緒に配置したので、`rg`を実行するたびに`--smart-case`を付けなくても、同じ条件で検索できました。
 後編の「miseでMacの開発環境を更新し、dotfilesの変更履歴を管理する」では、配置した後で検索オプションを追加し、変更を別のMacにも反映してみます。
 
-[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日です（日本時間）。
+[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日・7日です（日本時間）。
 [^brew-packages]: mise 2026.11.14の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew.md)と[Homebrew casks](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew-cask.md)。
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
