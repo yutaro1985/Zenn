@@ -192,6 +192,7 @@ jobs:
 
           const { files } = JSON.parse(readFileSync('review-input.json', 'utf8'));
           const requestedModel = process.env.REVIEW_MODEL;
+          const maxReviewBytes = 32 * 1024;
           const invalid = () => { throw new Error('Copilot returned an invalid review.'); };
           let result = { status: 'no_japanese_prose', findings: [] };
           let observedModel = null;
@@ -214,12 +215,18 @@ jobs:
             observedModel = modelIds[0];
             console.log('Copilot usage: ' + JSON.stringify({ model: observedModel, inputTokens, outputTokens }));
 
-            if (statSync('response.jsonl').size > 2 * 1024 * 1024) invalid();
+            const checkedBytes = files.reduce((bytes, { path, lines, checkLine }) => {
+              const excerpt = Array.from(lines[checkLine - 1][2].trim()).slice(-40).join('');
+              return bytes + Buffer.byteLength(JSON.stringify({ [path]: excerpt }));
+            }, 0);
+            // JSONL escapes quotes and backslashes in the assistant message a second time.
+            if (statSync('response.jsonl').size > 2 * 1024 * 1024 + 2 * checkedBytes) invalid();
             try {
               const events = readFileSync('response.jsonl', 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
               const message = events.findLast(event => event.type === 'assistant.message');
               const output = message?.data?.content?.trim();
-              if (message?.data?.model !== observedModel || !output || Buffer.byteLength(output) > 32 * 1024) invalid();
+              if (message?.data?.model !== observedModel || !output ||
+                  Buffer.byteLength(output) > maxReviewBytes + checkedBytes) invalid();
               const fence = /^```(?:json)?\r?\n([\s\S]+)\r?\n```$/i.exec(output);
               result = JSON.parse(fence?.[1] ?? output);
             } catch {
@@ -228,6 +235,7 @@ jobs:
           }
           if (!result || !['reviewed', 'no_japanese_prose'].includes(result.status) ||
               !Array.isArray(result.findings) || result.findings.length > 6 ||
+              Buffer.byteLength(JSON.stringify(result.findings)) > maxReviewBytes ||
               (result.status === 'no_japanese_prose' && result.findings.length > 0)) invalid();
 
           const unchecked = [];
