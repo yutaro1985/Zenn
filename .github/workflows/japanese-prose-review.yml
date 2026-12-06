@@ -126,12 +126,11 @@ jobs:
               }
             }
             if (addedLines.size === 0) continue;
-            const candidates = [...addedLines];
             const file = {
               path,
               change: status[0],
               lines: lines.map((text, index) => [index + 1, addedLines.has(index + 1), text]),
-              checkLine: candidates.findLast(n => !/^\s*\[\^[^\]]+\]:/.test(lines[n - 1])) ?? candidates.at(-1),
+              checkLine: [...addedLines].at(-1),
             };
             contextBytes += Buffer.byteLength(JSON.stringify(file));
             if (contextBytes > maxInputBytes) throw new Error('Review input exceeds the 2 MiB safety limit. No files were reviewed.');
