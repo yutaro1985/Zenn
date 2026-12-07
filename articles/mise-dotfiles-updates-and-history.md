@@ -207,11 +207,10 @@ origin/
 
 :::details macOSで検証環境を用意する手順（bash・zsh共通）
 
-あらかじめ、Macで次の3つのコマンドを使えるようにしておきます。
+この後の例ではmiseとGitのほかに、JSONの出力を絞り込むためにjqを使います。
 
-- `mise`：ツールのインストールと設定ファイルの配置
-- `git`：検証用リポジトリの作成
-- `jq`：miseの出力（JSON）の絞り込み
+まず、今開いているbashかzshで`git --version`を実行してください。
+ここでは、Gitが個人設定を読み込まないように[`GIT_CONFIG_GLOBAL`を指定できるGit 2.32以降](https://github.com/git/git/blob/v2.32.0/Documentation/RelNotes/2.32.0.txt#L81-L84)を使います。
 
 次に、今開いているbashかzshで、以下の関数を定義します。
 `start_lab`は呼び出すたびに一時ディレクトリを作り、その中で新しいシェルを起動します。
@@ -225,25 +224,33 @@ origin/
 | [`MISE_CEILING_PATHS`](https://github.com/jdx/mise/blob/v2026.11.14/settings.toml#L432-L447) | miseが親ディレクトリをさかのぼって設定を探すときに、`$LAB`で探索を打ち切る |
 | `GIT_CONFIG_NOSYSTEM`、`GIT_CONFIG_GLOBAL`、`GIT_TERMINAL_PROMPT` | Gitのシステム設定と個人設定を読み込まず、端末での認証プロンプトも無効にする |
 
-ここで注意したいのが、miseでjqを管理している場合です。
-miseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.md#L73-L84)は、コマンドを実行するたびに、そのディレクトリの設定に応じて実行ファイルを選びます。
-検証用のシェルでは普段の設定を読み込まないので、shimにリンクを張って試すと、`PATH`上にあるmacOS付属のjqが起動しました。
-そこで、シェルを切り替える前に`mise which jq`でjqの実行ファイルを調べ、そのファイルに直接リンクを張ります。
-miseでjqを管理していない場合は、`/usr/bin/which jq`の結果を使います。
+検証用のシェルでも、今使っているGitでリポジトリを作れるようにしておきます。
+たとえば、`PATH`ではGit 2.56.1を優先し、miseでは2.27.0を指定して試しました。
+`mise which git`で選んだ2.27.0では`git init -b main`が失敗しましたが、`PATH`で先に見つかる2.56.1では成功しました。
 
-Gitも同様に、シェルを切り替える前に実行ファイルの場所を調べ、検証用の`bin`にリンクを張ります。
-`env -i`で`PATH`を指定し直すと、別途用意したGitの代わりに`/usr/bin/git`が使われてしまうためです。
+ただし、`PATH`で最初に見つかる`git`がmiseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.md#L73-L84)なら、どのGitを使うかはmiseの設定によって変わります。
+検証用のシェルでは普段のmiseの設定を読み込みません。
+そこで、`git`と`mise`が同じ実行ファイルを指す場合だけ、切り替える前に`mise which git`でGit本体の場所を調べます。
+
+jqもshimにリンクを張って試すと、検証用のシェルではmacOS付属のjqが起動しました。
+そのため、jqは`mise which jq`で実行ファイルを探し、見つからなければ`PATH`から探します。
+どちらにもなければ、jqのリンクは作りません。
 
 ```bash
 start_lab() (
     set -e
     lab=$(mktemp -d /private/tmp/mise-local-dev.XXXXXXXX)
     mkdir -p "$lab/bin" "$lab/origin/files" "$lab/new/check"
-    ln -s "$(/usr/bin/which mise)" "$lab/bin/mise"
-    jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq)
-    ln -s "$jq_bin" "$lab/bin/jq"
-    git_bin=$(mise which git 2>/dev/null || /usr/bin/which git)
+    mise_bin=$(/usr/bin/which mise)
+    git_bin=$(/usr/bin/which git)
+    if [ "$git_bin" -ef "$mise_bin" ]; then
+        git_bin=$(mise which git)
+    fi
+    ln -s "$mise_bin" "$lab/bin/mise"
     ln -s "$git_bin" "$lab/bin/git"
+    if jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq); then
+        ln -s "$jq_bin" "$lab/bin/jq"
+    fi
     cd "$lab"
     exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
@@ -259,6 +266,9 @@ start_lab() (
 
 - zshの場合：`start_lab /bin/zsh -f`
 - bashの場合：`start_lab /bin/bash --noprofile --norc`
+
+起動後にもう一度`git --version`を実行し、先ほどと同じバージョンか確認してください。
+`jq --version`も実行し、jqが使えることを確認します。
 
 新しく起動したシェルで、検証用の一時ディレクトリと、miseが読み込んでいる設定を確認します。
 
@@ -619,27 +629,91 @@ test.log: excluded
 
 ### 機密情報を含むファイルを扱う場合
 
-今回は公開しても差し支えない設定だけを使いました。
-機密情報を含むファイルに`encrypt = true`を指定すると、miseはファイルの内容をageで暗号化してから履歴に保存します。
+トークンなどを誤って保存した場合、後からファイルを暗号化すれば、そのまま履歴を共有してもよいのでしょうか。
+
+[`encrypt = true`を指定する](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md)と、miseはファイルの内容をageで暗号化してから履歴に保存します。
 受取人の公開鍵は`[history.encryption]`の`recipients`に指定します。
-ただし、miseはファイル名や手元のファイルの内容までは暗号化しません。
-後から暗号化を有効にしても、それ以前に保存した平文は履歴に残ります。
-今回は暗号化を試していないので、設定手順は[暗号化の公式ドキュメント](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md)を参照してください。
+ファイル名や手元のファイルの内容は暗号化しません。
+
+履歴を共有する例と混ざらないように、別の検証環境に架空の値を書いた`sample.txt`と、履歴を残したい別のファイルを用意しました。
+最初は両方とも平文で保存し、次に`sample.txt`だけ暗号化を有効にして、値を書き換えてからもう一度保存しました。
+履歴を調べると、2回目の`sample.txt`は暗号化されていましたが、1回目の値は平文のまま読めました。
+
+このまま空のリポジトリを共有先に指定すると、miseは接続先を登録した後、[過去の平文を検出して送信を止めました](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md#L189-L211)。
+すべての機密情報を検出できるわけではないので、共有先を指定する前に履歴を確認してください。
+
+:::details miseで平文を含む履歴を削除する手順（共有前のみ）
+
+実際の認証情報なら、まず発行元で無効にして再発行します。
+自動保存を使っている場合はサービスを停止します。
+次の保存で平文が残らないように、対象ファイルを追跡から外すか暗号化を有効にしてください。
+
+[`mise dotfiles history purge`](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/history.md#L475-L505)で、まだ共有していない履歴からファイルを取り除けます。
+今回の検証では、共有先が空のままなのを確認し、`mise dotfiles origin --remove`で接続を解除してから、削除対象を確認しました。
+
+```shell
+mise dotfiles history purge --dry-run "$XDG_CONFIG_HOME/mise/sample.txt"
+```
+
+`2 of 2 checkpoints hold this path`と表示されました。
+`purge`の対象には、最初の平文だけでなく、暗号化した2回目の内容も含まれます。
+
+`--dry-run`を外して実行すると、確認後にmiseが履歴を書き換えます。
+今回は検証用のファイルに限って`--yes`で確認を省略しました。
+2回分の履歴から`sample.txt`だけが消え、手元のファイルと、もう一方のファイルの履歴は残りました。
+暗号化を有効にしたまま`mise dotfiles save`で保存し直すと、今度は履歴を送信できました。
+共有先にある`sample.txt`の履歴は、暗号化した1回分だけでした。
+
+すでに共有した履歴は、`purge`では書き換えられません。
+[公式の手順](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md#remove-plaintext-from-history)に沿って共有先やほかのMacの履歴にも対処してください。
+バックアップや別のcloneに残った平文も、手元の操作だけでは消えません。
+
+:::
 
 ## 複数のMacでdotfilesの変更を共有する
 
 ### 変更履歴をGitリポジトリに保存する
 
-まず、環境Aで`mise dotfiles save`を実行して、ファイルの内容を手元の履歴に保存します。
-次に`mise dotfiles origin set`で、環境Bと履歴を共有するためのリポジトリを指定します。
-
-`--sync manual`を指定しても、`mise dotfiles origin set`を実行した時点で、miseは過去に保存した内容も含めて一度履歴を同期します。
-今のファイルから消した機密情報が履歴に残っていないか、接続する前に確認してください[^sync]。
+ここからは、環境Aで編集した`ripgreprc`を環境Bと共有します。
+`mise dotfiles save`で手元の履歴に保存します。
+出力に出てくる[`mise dot`は`mise dotfiles`の別名](https://github.com/jdx/mise/blob/v2026.11.14/docs/cli/dotfiles.md#L6-L15)です。
+この記事では、コマンド例を`mise dotfiles`に統一しています。
 
 ```shell
 mise dotfiles save
+```
+
+```text
+mise history: saved checkpoint 1: initial checkpoint (1 files)
+```
+
+`saved checkpoint 1`と表示され、1回目の変更履歴を保存できました。
+この時点では、まだ環境Bからは復元できません。
+
+次に、AとBで履歴を共有するために用意した`history.git`を接続先に指定します。
+`--sync manual`を指定しても、初回の接続時には過去に保存した内容も含めて履歴を同期します[^sync]。
+`mise dotfiles history`で、共有してもよい履歴だけが残っているか先に確認してください。
+
+```shell
 mise dotfiles origin set --sync manual "$LAB/history.git"
 ```
+
+`connected`は接続先を登録できたことを示します。
+続いて`published`とコミットIDが表示されたら、共有先に履歴を送信できています。
+Bで復元する前に、Aで保存と送信の状況を確認しておきます。
+
+```shell
+mise dotfiles status | sed -n '/checkpoint · latest/p; /Branch: /p; /Last published:/p'
+```
+
+```text
+  ✓ 1 checkpoint · latest 1 (save, 2026-12-07 14:27): initial checkpoint (1 files)
+  Branch: main · Mode: manual
+  ↑ Last published: 2026-12-07 14:27
+```
+
+今回は保存した履歴が1件で、`main`ブランチへの最終送信時刻も確認できました。
+`connected`の後にエラーが出た場合は、`mise dotfiles origin`で接続先を確認し、送信できなかった原因を調べてください。
 
 ### 別の環境で設定ファイルを復元する
 
@@ -715,6 +789,7 @@ mise WARN  history: 1 conflict(s) need a decision; `mise dot status` lists them
 mise ERROR sync paused: resolve all 1 conflict(s) before sharing resumes; `mise dot pull --take-remote-all` chooses the repository's version for every conflict at once, and `mise dot status` says whether any path still needs a different fix
 ```
 
+警告にある`mise dot status`と`mise dotfiles status`を競合中のBで実行すると、通常の出力も`--json`の出力もそれぞれ一致しました。
 `sync`の警告には`1 conflict(s) need a decision`、`pull`のエラーには`sync paused`とあります。
 履歴を同期できても競合は解消していないので、Bのファイルには`--hidden`が残っていました。
 
@@ -752,6 +827,14 @@ cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 
 `pull`を実行すると、Bで直接編集していた`files/ripgreprc`が更新されました。
 前半の例のように、このファイルを`mode = "copy"`で別の場所にも配置している場合は、続けて`mise dotfiles apply`を実行し、コピー先にも変更を反映します[^sync]。
+
+### 変更履歴もmiseで管理するかどうか
+
+設定リポジトリで編集したファイルを各Macに配るだけなら、これまでどおりGitやchezmoiを使えます。
+一方、どちらのMacでも作業ツリーの外にあるファイルを直接編集する場合は、`mode = "track"`でその変更を保存できます。
+先ほどの例では、コピー元に変更を書き戻すことなく、AとBで編集した行を比較できました。
+
+履歴をmiseで管理する場合も、設定と履歴を同じリポジトリにまとめる必要はありません。
 
 ### 応用：設定と履歴を同じGitリポジトリで管理する
 

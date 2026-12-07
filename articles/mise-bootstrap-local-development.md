@@ -8,7 +8,9 @@ published: false
 
 ## はじめに
 
-チーム開発編ではリポジトリをcloneしてプロジェクトのツールをそろえ、テストを実行するところまでを扱いました。
+[mise](https://zenn.dev/yutaro1985/articles/introduction_of_mise)を使うと、プロジェクトごとにNode.jsやPythonなどのバージョンを切り替えられます。
+チーム開発編では、リポジトリをcloneしてプロジェクトのツールをそろえ、テストを実行するところまでを扱いました。
+
 では、新しいMacに普段使っているツールを入れたり、シェルやCLIの設定ファイル（dotfiles）を配置したりする場合はどうでしょうか。
 
 これまでMacで開発用のツールをそろえるには、パッケージマネージャーの[Homebrew](https://brew.sh/ja/)がほぼ必須でした。
@@ -27,7 +29,7 @@ miseのアップデートで、Homebrew本体を入れなくても、Homebrewの
 VMのOSはmacOS 26.6.2（arm64）です。
 OpenSSLとFirefoxのインストールはHomebrewを入れていないVMで試しました。
 Homebrewとの併用や、手動で入れたアプリケーションを引き継ぐ場合の比較には、Homebrew 7.0.12または7.0.19を入れたVMを使いました。
-Firefoxを引き継いだ後の更新については、Homebrewを入れていないVMでも確認しました。
+Firefoxの更新については、HomebrewのないVMで、新しくインストールした場合と手動で入れたものを引き継いだ場合を比べました。
 
 CLIのインストールやdotfilesの配置は、普段使っているMac（macOS 27.2.1、arm64）でも試しました。
 その際は、miseの設定やツールの保存先に一時ディレクトリを指定しています。
@@ -215,17 +217,111 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 まずは、先ほど用意したdotfilesリポジトリを`--from`で取り込みます。
 `--from-dir`でclone先を決め、リポジトリ内のどのディレクトリをmiseのグローバル設定にするかを[`--config-dir`](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/from-repository.md#L179-L225)で指定します。
 
-今回は`DOTFILES_REPO`に手元のGitリポジトリのパスを指定しました。
-すでにGitHubなどでdotfilesを管理している場合は、代わりにそのリポジトリのURLを指定してください。
+新しいMacや検証用のVMでセットアップする場合は、そのまま次の「Gitリポジトリを手元に用意する手順」に進んでください。
+すでにリポジトリがあれば、`DOTFILES_REPO`にそのURLか手元のリポジトリの絶対パスを指定します。
 
-:::message
+普段使っているMacで設定ファイルの配置だけを試す場合は、先に次の手順で検証用のシェルを起動してください。
+非公開リポジトリを使う場合は、普段のシェルで先にcloneし、設定やhookの内容を確認しておきます。
+たとえば、HTTPSでの認証にGitの個人設定で指定した認証ヘルパーを使っていても、検証用のシェルではその設定を読み込みません。
+Gitが端末でユーザー名やパスワードを尋ねる機能も無効にしています。
 
-この節では、新しいMacの`~/.dotfiles`にリポジトリをcloneし、miseとripgrepの設定用にシンボリックリンクを作ります。
-普段のMacで配置だけを試す場合は、後述の「macOSで検証環境を用意する手順」を参照し、`start_lab`でシェルを起動してください。
-そのシェルで次の手順に沿ってリポジトリを用意します。
-`~`は普段のホームディレクトリを指すので、`--from-dir ~/.dotfiles`の代わりに`--from-dir "$LAB/.dotfiles"`を指定してください。
+:::details macOSで検証環境を用意する手順（bash・zsh共通）
+
+設定ファイルの配置だけなら、miseとGitがあれば試せます。
+後でJSONの出力を絞り込むときに使うjqは、ここではまだ必要ありません。
+
+まず、今開いているbashかzshで`git --version`を実行してください。
+ここでは、Gitが個人設定を読み込まないように[`GIT_CONFIG_GLOBAL`を指定できるGit 2.32以降](https://github.com/git/git/blob/v2.32.0/Documentation/RelNotes/2.32.0.txt#L81-L84)を使います。
+
+次に、今開いているbashかzshで、以下の関数を定義します。
+`start_lab`は呼び出すたびに一時ディレクトリを作り、その中で新しいシェルを起動します。
+検証用のシェルを起動するときにだけ使うコマンドと環境変数を表にまとめました。
+
+| 指定 | 目的 |
+| --- | --- |
+| `env -i`、`PATH` | 元のシェルの環境変数を引き継がず、検証用のコマンドとmacOS付属のコマンドを使う |
+| `XDG_CONFIG_HOME`などの`XDG_*` | 設定ファイル、ツール、キャッシュ、変更履歴を一時ディレクトリに保存する |
+| `MISE_SYSTEM_CONFIG_DIR`、`MISE_SYSTEM_DATA_DIR`、`MISE_TMP_DIR` | miseがシステム共通の設定やデータを探す場所と、一時ファイルの保存先を変更する |
+| [`MISE_CEILING_PATHS`](https://github.com/jdx/mise/blob/v2026.11.14/settings.toml#L432-L447) | miseが親ディレクトリをさかのぼって設定を探すときに、`$LAB`で探索を打ち切る |
+| `GIT_CONFIG_NOSYSTEM`、`GIT_CONFIG_GLOBAL`、`GIT_TERMINAL_PROMPT` | Gitのシステム設定と個人設定を読み込まず、端末での認証プロンプトも無効にする |
+
+検証用のシェルでも、今使っているGitでリポジトリを作れるようにしておきます。
+たとえば、`PATH`ではGit 2.56.1を優先し、miseでは2.27.0を指定して試しました。
+`mise which git`で選んだ2.27.0では`git init -b main`が失敗しましたが、`PATH`で先に見つかる2.56.1では成功しました。
+
+ただし、`PATH`で最初に見つかる`git`がmiseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.md#L73-L84)なら、どのGitを使うかはmiseの設定によって変わります。
+検証用のシェルでは普段のmiseの設定を読み込みません。
+そこで、`git`と`mise`が同じ実行ファイルを指す場合だけ、切り替える前に`mise which git`でGit本体の場所を調べます。
+
+jqもshimにリンクを張って試すと、検証用のシェルではmacOS付属のjqが起動しました。
+そのため、jqは`mise which jq`で実行ファイルを探し、見つからなければ`PATH`から探します。
+どちらにもなければ、jqのリンクは作りません。
+
+```bash
+start_lab() (
+    set -e
+    lab=$(mktemp -d /private/tmp/mise-local-dev.XXXXXXXX)
+    mkdir -p "$lab/bin" "$lab/origin/files" "$lab/new/check"
+    mise_bin=$(/usr/bin/which mise)
+    git_bin=$(/usr/bin/which git)
+    if [ "$git_bin" -ef "$mise_bin" ]; then
+        git_bin=$(mise which git)
+    fi
+    ln -s "$mise_bin" "$lab/bin/mise"
+    ln -s "$git_bin" "$lab/bin/git"
+    if jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq); then
+        ln -s "$jq_bin" "$lab/bin/jq"
+    fi
+    cd "$lab"
+    exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
+        XDG_CACHE_HOME="$lab/new/cache" XDG_STATE_HOME="$lab/new/state" \
+        MISE_SYSTEM_CONFIG_DIR="$lab/system/config" MISE_SYSTEM_DATA_DIR="$lab/system/data" \
+        MISE_TMP_DIR="$lab/temp" MISE_CEILING_PATHS="$lab" \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        SHELL="$1" "$@"
+)
+```
+
+使いたいシェルに合わせて、どちらか一方を実行します。
+
+- zshの場合：`start_lab /bin/zsh -f`
+- bashの場合：`start_lab /bin/bash --noprofile --norc`
+
+起動後にもう一度`git --version`を実行し、先ほどと同じバージョンか確認してください。
+GitHub Desktop配布のGit 2.56.1を使うと、`git init`やcloneの際にテンプレートが見つからないという警告が出ました。
+今回の検証では、bashとzshのどちらでもリポジトリを作成し、cloneできました。
+
+新しく起動したシェルで、検証用の一時ディレクトリと、miseが読み込んでいる設定を確認します。
+
+```shell
+echo "$LAB"
+mise config ls
+```
+
+bashで実行したときの出力です。
+
+```text
+/private/tmp/mise-local-dev.uEHxFCS8
+```
+
+表示されたのは`echo "$LAB"`の出力だけで、末尾の8文字は起動するたびに変わります。
+この時点ではまだ設定ファイルを用意していないので、bashとzshのどちらでも`mise config ls`の出力はありませんでした。
+`$LAB`が空だったり、普段使っている設定ファイルが表示されたりした場合は、ここで`exit`を実行して元のシェルに戻ってください。
+
+このシェルでも、ホームディレクトリや`/opt/homebrew`、`/Applications`、Finderの設定、ログインシェルは普段のMacと共通です。
+ここでは`--only dotfiles`を指定して、検証用のディレクトリにファイルを配置するところまで試します。
 
 :::
+
+事前にcloneした場合は、検証用のシェルを起動してから、`DOTFILES_REPO`にそのディレクトリの絶対パスを指定します。
+たとえば、clone先が`/path/to/dotfiles`なら、次のように指定します。
+
+```bash
+DOTFILES_REPO=/path/to/dotfiles
+```
+
+これからリポジトリを作る場合は、配置を試すシェルで次の手順を実行します。
 
 :::details Gitリポジトリを手元に用意する手順（bash・zsh共通）
 
@@ -255,8 +351,7 @@ git -C "$DOTFILES_REPO" -c user.name=Example -c user.email=reader@example.invali
 
 :::
 
-以下は、まだ`~/.dotfiles`がないMacで試す例です。
-先に、miseがどこにシンボリックリンクを作るか確認しておきます。
+次に、miseがどこにシンボリックリンクを作るか確認しておきます。
 `--config-dir .config/mise`で指定するのはリポジトリ内のディレクトリで、Mac側に作るリンクの場所ではありません。
 
 ```bash
@@ -279,11 +374,25 @@ VMで`MISE_CONFIG_DIR`と`XDG_CONFIG_HOME`を指定した場合と指定しな�
 また、`$MISE_CONFIG_DIR`にすでに`config.toml`がある状態でも試しました。
 miseはリポジトリをcloneした後、既存の設定を上書きせずに終了コード1で止まりました。
 
-パッケージはインストール前に内容を確認したいので、まずは`--only dotfiles`で設定ファイルだけを配置します。
+パッケージはインストール前に内容を確認したいので、`--only dotfiles`で設定ファイルだけを配置します。
 以下は、miseの設定ディレクトリが存在しないか空で、ripgrepの設定ファイルの配置先にもファイルやリンクがない場合の例です。
+
+**新しいMacやVM**では、まだ存在しない`~/.dotfiles`をclone先に指定します。
 
 ```bash
 mise bootstrap --from "$DOTFILES_REPO" --from-dir ~/.dotfiles --config-dir .config/mise --only dotfiles
+```
+
+**`start_lab`で起動したシェル**では、上のコマンドの代わりに次のコマンドを実行します。
+`~`は普段のホームディレクトリを指すので、clone先も一時ディレクトリの中にします。
+
+```bash
+mise bootstrap --from "$DOTFILES_REPO" --from-dir "$LAB/.dotfiles" --config-dir .config/mise --only dotfiles
+```
+
+どちらの場合も、次のコマンドで配置した設定を確認できます。
+
+```bash
 mise config get --global tools.ripgrep
 cat "$config_dir/ripgrep/config"
 ```
@@ -298,15 +407,32 @@ cat "$config_dir/ripgrep/config"
 
 一方、同じリポジトリにある`.zshrc`は`[dotfiles]`に書いていないため、miseはホームディレクトリに配置しませんでした。
 
-検証用のシェルで試していた場合は、ここで`exit`を実行してください。
-次の手順で使う`/opt/homebrew`や`/Applications`は、検証用のシェルでも普段のMacと共通です。
+bashとzshのどちらでも、事前にcloneしたリポジトリのパスを指定して試しました。
+jqが`PATH`にない状態でも、同じリンクができ、`16.0.0`と`--smart-case`を確認できました。
+
+:::message alert
+`start_lab`で配置だけを試す場合は、ここで`exit`を実行して終了してください。
+`/opt/homebrew`や`/Applications`は一時ディレクトリに切り替わりません。
+また、`exit`で元のシェルに戻ると、miseは検証用の設定を読み込まなくなります。
+
+試しに、元のシェルと検証用のシェルに別々の設定を用意して、`mise config get --global bootstrap.packages`を実行しました。
+検証用のシェルではOpenSSLとFirefoxが表示されましたが、`exit`後は元の設定に書いたjqだけが表示されました。
+
+:::
 
 ### Homebrewを入れずにパッケージをインストールする
 
-グローバル設定がこのリポジトリを指していれば、パッケージを入れるときにclone先へ移動する必要はありません。
-OpenSSLとFirefoxを入れたVMでも、ホームディレクトリで`mise config get --global bootstrap.packages`を実行すると両方の定義を確認できました。
+ここからは、先ほどのdotfilesリポジトリを取り込んだ新しいMacかVMで作業します。
+次のコマンドで、miseがインストールするパッケージを確認します。
 
-まずはインストール状況と、`apply`で何が変わるかを確認します。
+```shell
+mise config get --global bootstrap.packages
+```
+
+VMではホームディレクトリから実行しても、`brew:openssl@3`と`brew-cask:firefox`の定義を確認できました。
+想定と違う場合は、インストールする前に`mise config ls`で設定の読み込み先を確認してください。
+
+続いて、インストール状況と、`apply`で何が変わるかを確認します。
 
 ```shell
 mise bootstrap packages status
@@ -477,7 +603,7 @@ Homebrewにcaskがないアプリケーションは、[`macos-app:`](https://git
 今度はmise専用のリポジトリを用意して、設定ファイルをコピーしてみます。
 コピーする前に差分を確認したいので、ツールのインストールとファイルの配置を分けて実行します。
 
-ここからは、先ほどのdotfilesリポジトリを使った手順とは別の例です。
+「dotfilesリポジトリから設定を取り込む」で紹介した`start_lab`を使い、新しく検証用のシェルを起動してください。
 普段の設定を上書きしないように、次の手順で検証用のシェルを起動してから試してください。
 
 インストールするツールのバージョンと設定ファイルのコピー先を`config.toml`に書き、コピー元のファイルを`files/`に置きます。
@@ -492,86 +618,8 @@ origin/
 この例では[mise 2026.11.14](https://github.com/jdx/mise/releases/tag/v2026.11.14)を使いました。
 macOS 27.2.1（arm64）付属のbash 3.2.57（`/bin/bash`）とzsh 5.9（`/bin/zsh`）で、同じ手順を試しています。
 
-:::details macOSで検証環境を用意する手順（bash・zsh共通）
-
-あらかじめ、Macで次の3つのコマンドを使えるようにしておきます。
-
-- `mise`：ツールのインストールと設定ファイルの配置
-- `git`：検証用リポジトリの作成
-- `jq`：miseの出力（JSON）の絞り込み
-
-次に、今開いているbashかzshで、以下の関数を定義します。
-`start_lab`は呼び出すたびに一時ディレクトリを作り、その中で新しいシェルを起動します。
-検証用のシェルを起動するときにだけ使うコマンドと環境変数を表にまとめました。
-
-| 指定 | 目的 |
-| --- | --- |
-| `env -i`、`PATH` | 元のシェルの環境変数を引き継がず、検証用のコマンドとmacOS付属のコマンドを使う |
-| `XDG_CONFIG_HOME`などの`XDG_*` | 設定ファイル、ツール、キャッシュ、変更履歴を一時ディレクトリに保存する |
-| `MISE_SYSTEM_CONFIG_DIR`、`MISE_SYSTEM_DATA_DIR`、`MISE_TMP_DIR` | miseがシステム共通の設定やデータを探す場所と、一時ファイルの保存先を変更する |
-| [`MISE_CEILING_PATHS`](https://github.com/jdx/mise/blob/v2026.11.14/settings.toml#L432-L447) | miseが親ディレクトリをさかのぼって設定を探すときに、`$LAB`で探索を打ち切る |
-| `GIT_CONFIG_NOSYSTEM`、`GIT_CONFIG_GLOBAL`、`GIT_TERMINAL_PROMPT` | Gitのシステム設定と個人設定を読み込まず、端末での認証プロンプトも無効にする |
-
-ここで注意したいのが、miseでjqを管理している場合です。
-miseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.md#L73-L84)は、コマンドを実行するたびに、そのディレクトリの設定に応じて実行ファイルを選びます。
-検証用のシェルでは普段の設定を読み込まないので、shimにリンクを張って試すと、`PATH`上にあるmacOS付属のjqが起動しました。
-そこで、シェルを切り替える前に`mise which jq`でjqの実行ファイルを調べ、そのファイルに直接リンクを張ります。
-miseでjqを管理していない場合は、`/usr/bin/which jq`の結果を使います。
-
-Gitも同様に、シェルを切り替える前に実行ファイルの場所を調べ、検証用の`bin`にリンクを張ります。
-`env -i`で`PATH`を指定し直すと、別途用意したGitの代わりに`/usr/bin/git`が使われてしまうためです。
-VMでGitHub Desktop配布のGit 2.56.1を使い、bashとzshで確認しました。
-この配布版では、Gitのテンプレートが見つからないという警告が出ました。
-どちらのシェルでも、`git init`、ローカルリポジトリのclone、`mise bootstrap --adopt`は成功しました。
-
-```bash
-start_lab() (
-    set -e
-    lab=$(mktemp -d /private/tmp/mise-local-dev.XXXXXXXX)
-    mkdir -p "$lab/bin" "$lab/origin/files" "$lab/new/check"
-    ln -s "$(/usr/bin/which mise)" "$lab/bin/mise"
-    jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq)
-    ln -s "$jq_bin" "$lab/bin/jq"
-    git_bin=$(mise which git 2>/dev/null || /usr/bin/which git)
-    ln -s "$git_bin" "$lab/bin/git"
-    cd "$lab"
-    exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-        XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
-        XDG_CACHE_HOME="$lab/new/cache" XDG_STATE_HOME="$lab/new/state" \
-        MISE_SYSTEM_CONFIG_DIR="$lab/system/config" MISE_SYSTEM_DATA_DIR="$lab/system/data" \
-        MISE_TMP_DIR="$lab/temp" MISE_CEILING_PATHS="$lab" \
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
-        SHELL="$1" "$@"
-)
-```
-
-使いたいシェルに合わせて、どちらか一方を実行します。
-
-- zshの場合：`start_lab /bin/zsh -f`
-- bashの場合：`start_lab /bin/bash --noprofile --norc`
-
-新しく起動したシェルで、検証用の一時ディレクトリと、miseが読み込んでいる設定を確認します。
-
-```shell
-echo "$LAB"
-mise config ls
-```
-
-bashで実行したときの出力です。
-
-```text
-/private/tmp/mise-local-dev.uEHxFCS8
-```
-
-表示されたのは`echo "$LAB"`の出力だけで、末尾の8文字は起動するたびに変わります。
-この時点ではまだ設定ファイルを用意していないので、bashとzshのどちらでも`mise config ls`の出力はありませんでした。
-`$LAB`が空だったり、普段使っている設定ファイルが表示されたりした場合は、ここで`exit`を実行して元のシェルに戻ってください。
-
-Finderの設定やログインシェルは、検証用のシェルを起動しても普段の環境と共通です。
-そのため、以降の手順では`--only`で適用する項目を絞ります。
-検証が終わったら`exit`で元のシェルに戻ります。
-
-:::
+ここからはJSONの出力を絞り込むためにjqも使います。
+`jq --version`でバージョンが表示されることを確認してから進めてください。
 
 `$LAB/origin/config.toml`に次の内容を保存します。
 
@@ -978,7 +1026,13 @@ KeePassXCの行には`skipped: Homebrew owns this cask`と表示されました�
 その後、`mise bootstrap packages apply brew-cask:firefox`のように、対象を指定してmiseで入れ直します。
 
 一方、Homebrewとmiseは[同じ`/opt/homebrew`にformulaをインストールします](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L206-L216)。
-Homebrewで入れたformulaをmiseで更新したり、逆にmiseで入れたformulaをHomebrewで削除したりできます。
+検証用のVMで、Homebrewから入れたyqをmiseで更新してみました。
+4.54.2と4.54.3の両方が残り、`/opt/homebrew/bin/yq`のリンク先は4.54.3に切り替わりました。
+逆に、miseで入れたripgrepを`brew uninstall ripgrep`で削除すると、`rg`のリンクが消え、miseの`status`でも`missing`になりました。
+
+また、`rg`と同名のリンクがすでにあると、miseはリンクを上書きせずにインストールを中断しました。
+この時点で依存先のpcre2はインストール済みでした。
+詳しい検証結果は後編の「Homebrewのパッケージを更新する」と「Homebrewとmiseを併用する場合の注意点」で紹介します。
 移行の際に`/opt/homebrew`をディレクトリごと削除しないでください。
 
 :::
@@ -1020,7 +1074,7 @@ Firefoxは[ブックマークや設定を本体とは別のプロファイルに
 ほかの設定やアプリケーションのデータについては確認していません。
 
 :::
-
+### 自動更新するアプリケーションを新しく入れた場合と引き継いだ場合の違い
 ### 引き継いだアプリケーションは`upgrade`で更新できるか
 
 手動で入れたFirefox 161.0を引き継ぐと、miseの`status`には161.0.1と表示されました。
@@ -1066,6 +1120,33 @@ miseのインストール記録（`.mise-cask.toml`）のSHA-256も変わって�
 [自動更新するアプリケーションでは、miseが記録したバージョンと本体のバージョンは必ずしも一致しません](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L139-L153)。
 実際にどのバージョンを使っているか知りたいときは、アプリケーション側で確認してください。
 
+では、`adopt = true`を使わず、新しいMacにmiseでFirefoxを入れた場合はどうでしょうか。
+
+HomebrewとFirefoxが入っていないVMで、mise 2026.11.16とbashを使って試しました。
+まず、`"brew-cask:firefox" = { os = "macos", version = "161.0" }`と指定しました。
+`apply`は警告を出し、Firefoxをインストールしませんでした。
+そこで`version`の指定を外して、もう一度`apply`を実行しました。
+
+| 確認した項目 | 新しくインストールした場合 | 手動で入れた161.0を引き継いだ場合 |
+| --- | --- | --- |
+| 直後のFirefox本体 | 161.0.1 | 161.0 |
+| `status`に表示されたバージョン | 161.0.1 | 161.0.1 |
+| Firefoxを起動せずに`upgrade`を実行した後の本体 | 161.0.1 | 161.0 |
+
+新しく入れたときも、`status`には`installed (auto-updates)`と表示されました。
+続けて`apply`、`apply --update`、`upgrade`を順に実行しました。
+実行ファイルとインストール記録のSHA-256は、どちらもインストール直後と同じでした。
+その後、`version = "161.0"`を再度指定すると、`status`は`version mismatch`になりました。
+`apply`と`upgrade`は警告を出して処理をスキップしました。
+
+`version`を外し、先ほどと同じく更新の確認間隔を60秒にしたプロファイルでFirefoxを起動しました。
+再起動後も本体は161.0.1のままで、このVMでは新しいバージョンへの自動更新までは確認できませんでした。
+
+[自動更新するアプリケーションの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L139-L153)は、`adopt`の有無ではなく、caskの`auto_updates`で決まります。
+miseは、自動更新するアプリケーションを`apply`で入れ直しません。
+`upgrade`では、インストール記録とcaskのバージョンが異なる場合に本体のバージョンを調べます。
+Firefox本体がcaskより古く、Firefoxが起動していなければ、miseが本体を更新します。
+
 :::details Firefoxのバージョン指定（2台のVMでの比較）
 
 同じ設定を使えば、複数のMacでFirefox本体のバージョンもそろうのでしょうか。
@@ -1094,7 +1175,9 @@ Homebrew 7.0.19が入ったVMを2台用意し、それぞれ異なるバージ�
 Firefox本体とインストール記録に変更はありませんでした。
 
 [このバージョンのmiseでは、caskのバージョンを指定してインストールできません](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L63-L67)。
-複数のMacで同じバージョンのFirefoxを使いたい場合は、各MacでFirefoxの更新機能を使い、本体のバージョンを確認してください。
+新規インストールでも、手動で入れたFirefoxを引き継ぐ場合でも、この制約は同じです。
+各Macで同じ設定を使っていても、本体のバージョンまでそろうとは限りません。
+Firefoxの更新機能で更新した後は、各Macで本体のバージョンを確認してください。
 
 :::
 
