@@ -173,13 +173,19 @@ mise -C "$mise_dir" dotfiles add --mode copy --source files/ripgreprc --no-apply
 
 ### miseとGitを用意する
 
-新しいMacで試す場合は、先に[公式の手順](https://github.com/jdx/mise/blob/v2026.11.16/docs/installing-mise.md#L30-L42)でmiseを入れ、Gitも使えるようにしておきます。
+新しいMacでは、まず[公式の手順](https://github.com/jdx/mise/blob/v2026.11.16/docs/installing-mise.md#L30-L42)でmiseをインストールします。
+
+dotfilesリポジトリを取得するためのGitも、Homebrewを使わずに用意できます。
+ターミナルで`git --version`を実行してみてください。
+インストールを求められたら、[Git公式の案内](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git)に沿って`Xcode Command Line Tools`をインストールします。
+インストールが終わったら、もう一度`git --version`でバージョンを確認します。
 
 Homebrewを入れていない環境で試すため、追加のソフトウェアを含まない[Cirrus LabsのmacOSイメージ（vanilla）](https://github.com/cirruslabs/macos-image-templates#macos-packer-templates-for-tart)からVMを作りました。
 このVMには[mise 2026.11.16](https://github.com/jdx/mise/releases/tag/v2026.11.16)をインストールしました。
 VM内で`command -v brew`を実行すると、出力はありませんでした。
 `/opt/homebrew`と`/Applications/Firefox.app`が存在しないことも確認しました。
-VMではAppleの開発ツールを追加せず、[GitHub Desktopが配布するGit](https://github.com/desktop/dugite-native/releases/tag/v2.56.1)を使いました。
+VMではAppleの開発ツールを追加せず、[GitHub Desktopが配布するGit 2.56.1](https://github.com/desktop/dugite-native/releases/tag/v2.56.1)を使いました。
+後述の配置先の検証では、Gitの起動時に`GIT_EXEC_PATH`を指定し、同梱の補助コマンドを使っています。
 
 ### `--from`と`--adopt`の使い分け
 
@@ -204,7 +210,15 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 | --- | --- | --- |
 | dotfilesリポジトリの一部に置いた個人の設定 | `mise bootstrap --from <リポジトリ> --from-dir ~/.dotfiles --config-dir .config/mise` | グローバル設定のディレクトリ（通常は`~/.config/mise`）からclone先の`.config/mise`にリンクを張る。リポジトリ全体は`~/.dotfiles`に残る |
 | 個人のグローバル設定。ルートに`config.toml`を置く | `mise bootstrap --adopt <リポジトリ>` | グローバル設定のディレクトリ（通常は`~/.config/mise`）がGitの作業ツリーになり、`mise bootstrap --update`で更新できる |
-| チームの端末に適用する`mise.toml`や設定ファイル | `mise bootstrap --from <リポジトリ>` | デフォルトでは`$MISE_DATA_DIR/bootstrap-repo`の作業ツリーを再利用する。個人のグローバル設定は置き換えず、チームの設定と個人の設定を両方読み込む |
+| チームの端末に適用する`mise.toml`や設定ファイル | `mise bootstrap --from <リポジトリ>` | デフォルトでは`$MISE_DATA_DIR/bootstrap-repo`の作業ツリーを再利用する。その中でセットアップを実行し、個人のグローバル設定は置き換えない |
+
+では、`--config-dir`を付けずに[チームの設定を`--from`で取り込む](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/from-repository.md#L64-L78)とき、個人の設定と同じ環境変数を指定していたら、どちらの値を使うのでしょうか。
+
+個人の`config.toml`の`[env]`に`EDITOR = "nano"`、チームの`mise.toml`には`EDITOR = "vim"`と書いて試しました。
+mise 2026.11.16で`mise bootstrap --from`を実行すると、チームの`bootstrap`タスクでは`EDITOR`の値が`vim`になりました。
+同じタスクから、個人の設定にしかない変数とチームの設定にしかない変数も参照できました。
+
+セットアップ後、チームのリポジトリの外でmiseが読み込む`EDITOR`の値は、個人の設定どおり`nano`でした。
 
 古い導入例に出てくる`mise bootstrap --from-git`は[2026.10.0で廃止になりました](https://github.com/jdx/mise/releases/tag/v2026.10.0)。
 その手順を今のコマンドで試すなら、名前の似た`--from`ではなく`--adopt`を使います。
@@ -220,7 +234,18 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 新しいMacや検証用のVMでセットアップする場合は、そのまま次の「Gitリポジトリを手元に用意する手順」に進んでください。
 すでにリポジトリがあれば、`DOTFILES_REPO`にそのURLか手元のリポジトリの絶対パスを指定します。
 
-普段使っているMacで設定ファイルの配置だけを試す場合は、先に次の手順で検証用のシェルを起動してください。
+普段使っているMacでは、次の手順で検証用のシェルを起動し、この記事の例で設定ファイルの配置だけを試します。
+
+:::message alert
+検証用のシェルでも、`~`は普段使っているホームディレクトリを指します。
+`--only dotfiles`で絞り込めるのはセットアップの処理で、ファイルの配置先ではありません。
+
+既存のリポジトリを使う場合は、先に`[dotfiles]`の各項目を確認してください。
+`variants`の条件やシンボリックリンクの参照先も含め、すべての配置先が検証用の一時ディレクトリ内に収まるかを確認します。
+`~/.zshenv`など一時ディレクトリの外に書き込む設定がある場合や、配置先を判断できない場合は、検証用のVMを使ってください。
+
+:::
+
 非公開リポジトリを使う場合は、普段のシェルで先にcloneし、設定やhookの内容を確認しておきます。
 たとえば、HTTPSでの認証にGitの個人設定で指定した認証ヘルパーを使っていても、検証用のシェルではその設定を読み込みません。
 Gitが端末でユーザー名やパスワードを尋ねる機能も無効にしています。
@@ -309,8 +334,7 @@ bashで実行したときの出力です。
 この時点ではまだ設定ファイルを用意していないので、bashとzshのどちらでも`mise config ls`の出力はありませんでした。
 `$LAB`が空だったり、普段使っている設定ファイルが表示されたりした場合は、ここで`exit`を実行して元のシェルに戻ってください。
 
-このシェルでも、ホームディレクトリや`/opt/homebrew`、`/Applications`、Finderの設定、ログインシェルは普段のMacと共通です。
-ここでは`--only dotfiles`を指定して、検証用のディレクトリにファイルを配置するところまで試します。
+`/opt/homebrew`や`/Applications`、Finderの設定、ログインシェルも普段のMacと共通です。
 
 :::
 
@@ -383,8 +407,13 @@ miseはリポジトリをcloneした後、既存の設定を上書きせずに�
 mise bootstrap --from "$DOTFILES_REPO" --from-dir ~/.dotfiles --config-dir .config/mise --only dotfiles
 ```
 
-**`start_lab`で起動したシェル**では、上のコマンドの代わりに次のコマンドを実行します。
-`~`は普段のホームディレクトリを指すので、clone先も一時ディレクトリの中にします。
+**`start_lab`で起動したシェル**では、clone先を`$LAB/.dotfiles`に変更します。
+実行する前に、先ほど表示した2つのパスがどちらも`$LAB`の下にあることを確認してください。
+
+VMのbashとzshで試すと、miseとripgrepのリンクはどちらも`$LAB`の下にできました。
+ところが、ホーム直下にファイルをコピーする設定を1件追加すると、同じコマンドでVMのホームにもファイルができました。
+`--from-dir`で指定できるのはリポジトリのclone先です。
+個々のファイルをどこに置くかは、`[dotfiles]`の設定で決まります。
 
 ```bash
 mise bootstrap --from "$DOTFILES_REPO" --from-dir "$LAB/.dotfiles" --config-dir .config/mise --only dotfiles
@@ -584,7 +613,10 @@ OpenSSL 3.5.10 1 Dec 2026
 この手順は普段使っているMacのmise 2026.11.16で試しました。
 Homebrewはアンインストールせず、`brew`があるディレクトリを`PATH`から外しました。
 miseの設定、ツール、キャッシュ、状態の保存先には一時ディレクトリを指定しました。
-bashとzshのどちらでも、`mise exec -- jq --version`の出力は`jq-1.8.2`でした。
+シェルの起動ファイルを変更せずに、miseで用意したjqを実行するには`mise exec -- jq --version`を使います。
+[`--`はmiseに渡す引数と、実行するコマンドの区切り](https://github.com/jdx/mise/blob/v2026.11.16/docs/cli/exec.md#L8-L35)です。
+この例では、`--`の後ろにある`jq`が`--version`を受け取ります。
+bashとzshのどちらでも`jq-1.8.2`と表示されました。
 
 :::details Mac App Storeや配布元からのインストール（masとmacos-app）
 
@@ -762,6 +794,10 @@ mise
 ```
 
 コマンドに`--smart-case`を書かなくても、小文字の`mise`で検索すると`Mise`の行も見つかりました。
+
+試しに区切りの`--`を省いて`mise exec rg mise tools.txt`を実行すると、miseは実行するコマンドが指定されていないと判断し、終了コード2で止まりました。
+末尾の`> matches.txt`は、検索結果をファイルに保存するためのシェルのリダイレクトです。
+
 プロジェクトで共有したいツールのバージョンは、これまでどおりプロジェクト側の`mise.toml`に書けます。
 個人の検索設定をチームのリポジトリに入れる必要はありません。
 
@@ -1210,7 +1246,7 @@ Apple Silicon Macで必要なパッケージがmiseの対応範囲に収まれ�
 今回はripgrepの設定ファイルも一緒に配置したので、`rg`を実行するたびに`--smart-case`を付けなくても、同じ条件で検索できました。
 後編の「miseでMacの開発環境を更新し、dotfilesの変更履歴を管理する」では、配置した後で検索オプションを追加し、変更を別のMacにも反映してみます。
 
-[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日・7日です（日本時間）。
+[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日・7日・8日です（日本時間）。
 [^brew-packages]: mise 2026.11.14の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew.md)と[Homebrew casks](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/packages/brew-cask.md)。
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。

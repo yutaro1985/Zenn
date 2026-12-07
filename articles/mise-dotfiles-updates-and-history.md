@@ -94,17 +94,19 @@ Homebrewでは、インストールしたいパッケージをBrewfileに書い�
 前編では、Brewfileに書いていたripgrepとjqのうち、ripgrepだけをmiseの`[tools]`に移す例も紹介しました。
 プロジェクトごとにバージョンを切り替えたいCLIだけを移せば、それ以外のパッケージは今までどおりHomebrewで管理できます。
 
-このように一部のパッケージを移すだけなら、`mise bootstrap packages prune`を実行する必要はありません。
-`[bootstrap.packages]`からパッケージの記述を消した場合も、インストール済みのformulaやcaskはMacに残ります。
+一部のパッケージをmiseで管理するだけなら、`mise bootstrap packages prune`を実行する必要はありません。
+たとえば、Homebrewで管理しているjqだけが不要になったら、Brewfileからjqを外して`brew uninstall jq`で個別に削除できます。
 
-不要になったパッケージをMacからも削除するときに使うのが`prune`です。
+一方、miseの`[bootstrap.packages]`からパッケージの記述を消しても、インストール済みのformulaやcaskはMacに残ります。
+設定から外れたパッケージをまとめて削除したい場合は、`prune`を使います。
 では、miseは何をもとに削除候補を選ぶのでしょうか。
 
 ### formulaとcaskの削除候補を確認する
 
 miseはHomebrewでインストールしたformulaも削除候補に含めます。
 Brewfileに残したパッケージも例外ではありません。
-まずは`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください[^mac-native]。
+一括削除の前には、毎回`mise bootstrap packages prune --manager brew --dry-run`で候補を確認してください[^mac-native]。
+Homebrewで使い続けたいformulaが含まれていたら、`--dry-run`を外して実行しないでください。
 
 miseはインストール済みのformulaのうち、`/opt/homebrew/opt`にシンボリックリンクがあるものを調べます。
 たとえば、`/opt/homebrew/opt/jq`が`/opt/homebrew/Cellar/jq/1.8.2`を指していれば、リンク済みのバージョンは1.8.2です。
@@ -311,8 +313,12 @@ mode = "copy"
 variants = [{ default = true, target = "{{ xdg_config_home }}/ripgrep/config" }]
 ```
 
-`[tools]`でripgrepのバージョンを、`[dotfiles.ripgrep]`で設定ファイルのコピー元とコピー先を指定しています。
-`[env]`の`RIPGREP_CONFIG_PATH`には、ripgrepが読み込む設定ファイルのパスを指定します[^rg]。
+`[tools]`でripgrepのバージョンを、`[env]`でripgrepが読み込む設定ファイルのパスを指定します[^rg]。
+
+`[dotfiles.ripgrep]`の`source`がコピー元、`target`がコピー先です。
+[OSなどの条件ごとにコピー先を指定できる](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/managed.md#L625-L646)ので、`variants`には候補を配列で書きます。
+どの条件にも当てはまらないときに使うのが、`default = true`の指定です。
+今回はOSごとに分けず、`{{ xdg_config_home }}`に合わせてコピー先を変えるので、候補は1つです。
 
 まずは、小文字だけで検索した場合に大文字と小文字を区別しないように、`--smart-case`を1行だけ書いてコミットします。
 
@@ -631,9 +637,26 @@ test.log: excluded
 
 トークンなどを誤って保存した場合、後からファイルを暗号化すれば、そのまま履歴を共有してもよいのでしょうか。
 
-[`encrypt = true`を指定する](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md)と、miseはファイルの内容をageで暗号化してから履歴に保存します。
-受取人の公開鍵は`[history.encryption]`の`recipients`に指定します。
-ファイル名や手元のファイルの内容は暗号化しません。
+[`encrypt = true`を指定する](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md)と、miseはageという暗号化ツールと同じ形式でファイルの内容を暗号化してから履歴に保存します。
+暗号化するのは履歴に残すファイルの中身だけで、ファイル名や手元のファイルはそのままです。
+
+暗号化した履歴を2台のMacで使う場合は、[それぞれのMacで鍵を用意します](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/encryption.md#L67-L82)。
+`[history.encryption]`の`recipients`に指定するのは、2台分の公開鍵です。
+秘密鍵はそれぞれのMacに保管し、Gitやmiseの追跡対象には含めません。
+
+では、履歴の保存や復元にも`age`コマンドが必要なのでしょうか。
+
+今回は`age-keygen`で検証用の鍵を2組作った後、`age`と`age-keygen`を`PATH`から外しました。
+秘密鍵の場所は、環境ごとに`MISE_AGE_KEY_FILE`で指定しています。
+この状態で環境Aから暗号化した履歴を送り、環境Bの秘密鍵で元のファイルを復元できました。
+一方、Bに対応する秘密鍵がないと、miseはファイルを復元せずに終了コード1で止まりました。
+
+:::message
+[age 1.4.0では、`age-keygen`が標準で生成する鍵の種類が変わりました](https://github.com/FiloSottile/age/releases/tag/v1.4.0)。
+この鍵を使うと、mise 2026.11.14では非対話での初回保存に失敗しました。
+上記の検証に使ったのは、`age-keygen -pq=false`で作った従来のX25519鍵です。
+
+:::
 
 履歴を共有する例と混ざらないように、別の検証環境に架空の値を書いた`sample.txt`と、履歴を残したい別のファイルを用意しました。
 最初は両方とも平文で保存し、次に`sample.txt`だけ暗号化を有効にして、値を書き換えてからもう一度保存しました。
@@ -692,7 +715,33 @@ mise history: saved checkpoint 1: initial checkpoint (1 files)
 
 次に、AとBで履歴を共有するために用意した`history.git`を接続先に指定します。
 `--sync manual`を指定しても、初回の接続時には過去に保存した内容も含めて履歴を同期します[^sync]。
-`mise dotfiles history`で、共有してもよい履歴だけが残っているか先に確認してください。
+では、共有してもよい内容かどうかを、どこで確認すればよいでしょうか。
+
+まず、[`--limit 0`で保存した履歴をすべて表示します](https://github.com/jdx/mise/blob/v2026.11.14/docs/cli/dotfiles/history.md#L20-L22)。
+指定しない場合は直近の20件だけです。
+
+```shell
+mise dotfiles history --limit 0
+```
+
+一覧には保存時のIDや説明が表示されますが、ファイルに何を書いたかまでは分かりません。
+[各回の変更内容を確認する](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/history.md#L268-L279)には、`history diff`にIDを1つ指定し、`--patch`を付けます。
+差分には機密情報も表示されます。
+画面共有や端末のログ記録を停止してから実行してください。
+
+```shell
+mise dotfiles history diff 1 --patch
+```
+
+今回はまだ1回しか保存していないので、IDは`1`です。
+複数回保存していれば、一覧のIDごとに差分を確認します。
+
+試しに、別の環境でテキストファイルを3回保存し、2回目にだけ架空の値を書いてみました。
+`history show 2`では変更したファイル名は分かりましたが、書き込んだ値は表示されませんでした。
+また、`history diff 1 3 --patch`で最初と最後を比べても、途中で削除した値は出てきません。
+`history diff 2 --patch`では追加した行に、`history diff 3 --patch`では削除した行に、その値が表示されました。
+
+過去の内容も含めて共有してよいことを確認してから、次のコマンドで接続先を指定します。
 
 ```shell
 mise dotfiles origin set --sync manual "$LAB/history.git"
@@ -838,10 +887,13 @@ cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 
 ### 応用：設定と履歴を同じGitリポジトリで管理する
 
-新しいMacでのセットアップは、ここまでの例のように[履歴用に空の非公開リポジトリを用意する](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L383-L385)ほうが簡単です。
-履歴を初めて送るときにGitでブランチを作る必要がなく、設定用のリポジトリを公開していても履歴は非公開にできます。
+どちらにするか迷ったら、ここまでの例のように[履歴用に空の非公開リポジトリを用意する](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L383-L385)ほうが簡単です。
+最初に履歴を送るときに、自分でブランチを作る必要がありません。
+設定用のリポジトリを公開していても、履歴は非公開にできます。
 
-一方、リポジトリを増やしたくない場合は、[設定と履歴を別々のブランチで管理できます](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)。
+一方、設定と履歴を共有する相手が同じなら、[非公開リポジトリを1つ用意してブランチを分ける方法](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)もあります。
+Gitの接続先とアクセス権をまとめて管理できますが、新しいMacに設定と履歴を取り込む順番に注意が必要です。
+
 ここからは、mise 2026.11.14を使ってbashとzshで試した例を紹介します。
 
 | 管理するもの | リモートのブランチ | 検証環境での保存先 |
@@ -941,6 +993,8 @@ bashとzshで同じ結果になりました。
 [すでにブランチがあるリポジトリでは、同期先のブランチをあらかじめ作っておく必要があります](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L405-L414)。
 
 今回の`$SETUP_REPO`には設定用の`main`があるので、初回だけGitで手元の履歴を`mise-history`にpushしてから、miseの同期先に指定します。
+`mise dotfiles origin set`より先にGitで履歴を送るため、ここではpushする前に共有してよい内容か確認してください。
+先ほどと同じく、`mise dotfiles history --limit 0`でIDを調べ、`mise dotfiles history diff <ID> --patch`で各回の変更を確認します。
 
 ```shell
 git --git-dir "$LOCAL_HISTORY" push "$SETUP_REPO" refs/heads/main:refs/heads/mise-history
@@ -1011,6 +1065,21 @@ Bの設定と履歴がまだない状態から、次の3通りを試しました
 一方、本文のように追跡設定をMacごとに用意するなら、`--adopt`で`main`を取り込んだ後に追跡設定を追加します。
 どちらの手順でも、bashとzshで`ripgreprc`を復元できました。
 
+先に`git clone`した場合、履歴の取り込みには`--only dotfiles`が必要なのでしょうか。
+
+`main`に動作確認用の`bootstrap`タスクを追加し、復元先を用意し直して`--only dotfiles`の有無を比べました。
+どちらの場合も、miseは`mise-history`にある`.mise-history/format.toml`で履歴用のブランチだと判断します。
+履歴の取り込み先は`$XDG_STATE_HOME/mise/history/repo.git`です。
+設定用の作業ツリーは`main`のままで、コミットも`config.toml`の内容も変わりませんでした。
+
+ただし、設定ディレクトリに何も書き込まないわけではありません。
+どちらの場合も、miseは`files/ripgreprc`を復元し、同期先を`config.local.toml`に書き込みました。
+`bootstrap`タスクが動いたのは、`--only dotfiles`を省いたときだけです。
+ここでは復元後に実行する処理を絞るために、`--only dotfiles`を付けています。
+
+また、[既存の作業ツリーの`origin`と履歴の取得元は同じリポジトリである必要があります](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md#L152-L165)。
+`origin`を別のリポジトリに変えて試すと、`--only dotfiles`を付けても、miseはファイルを復元する前に終了コード1で止まりました。
+
 :::
 
 最後に、追跡設定を用意した環境で、Aの変更がどのタイミングでBに反映されるかを確認しました。
@@ -1049,7 +1118,7 @@ Homebrewとmiseを併用するなら、削除する前に`--dry-run`で候補を
 `mise dotfiles sync`で履歴を同期した後、`mise dotfiles pull`で手元のファイルに反映します。
 同じ箇所を両方で編集した場合も、差分を見てからどちらの変更を残すか選べました。
 
-[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日・7日です（日本時間）。
+[^tested]: 前後編を通しての検証日は2026年11月27日・28日、12月1日・2日・4日・5日・6日・7日・8日です（日本時間）。
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
 [^from]: [Bootstrap from a repository（mise 2026.11.14）](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md)
