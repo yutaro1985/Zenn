@@ -106,9 +106,14 @@ miseはHomebrewでインストールしたformulaも削除候補に含めます�
 Brewfileに残したパッケージも例外ではありません。
 まずは`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください[^mac-native]。
 
+miseはインストール済みのformulaのうち、`/opt/homebrew/opt`にシンボリックリンクがあるものを調べます。
+たとえば、`/opt/homebrew/opt/jq`が`/opt/homebrew/Cellar/jq/1.8.2`を指していれば、リンク済みのバージョンは1.8.2です。
+`Cellar`に古いバージョンが残っていても、[miseは`opt`のリンクをたどって対象を調べます](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/maintenance.rs#L105-L128)。
+コマンドを実行するための`/opt/homebrew/bin`のリンクとは別です。
+
 miseは[削除候補を選ぶ際に](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L235-L244)、現在の設定と、追跡している信頼済みの設定ファイルを参照します。
 このとき、miseが調べるのは`[bootstrap.packages]`の指定です。
-リンク済みのformulaのうち、次の両方に当てはまるものが削除候補になります。
+リンク済みのformulaのうち、[次の両方に当てはまるものが削除候補になります](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/maintenance.rs#L255-L269)。
 
 - どの設定ファイルの`[bootstrap.packages]`にも、対象のformulaを指定していない
 - `[bootstrap.packages]`に指定したほかのformulaやcaskが、対象のformulaに依存していない
@@ -708,6 +713,10 @@ cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 
 ### 応用：設定と履歴を同じGitリポジトリで管理する
 
+設定と履歴をまとめる必要がなければ、[履歴用に空の非公開リポジトリを用意するほうが簡単です](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L383-L385)。
+先ほどの手順なら、履歴を初めて送るときにGitでブランチを作る必要がありません。
+設定用のリポジトリを公開している場合も、履歴だけを非公開にできます。
+
 リポジトリを増やしたくない場合は、[設定と履歴を別々のブランチで管理できます](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)。
 ここからは、mise 2026.11.14を使ってbashとzshで試した例を紹介します。
 
@@ -856,17 +865,26 @@ bashとzshで同じ結果になりました。
 "~/.config/mise/files" = { mode = "track", exclude = ["*.log"] }
 ```
 
-ここでは、1台のVMでAとBの環境を切り替えています。
-Aで履歴を保存した後、`~/.config/mise`を別の場所に移し、B用に履歴の保存先を切り替えました。
-そのうえで、Bで`main`を取得する方法を2通り試しました。
+検証用のVMでAとBの環境を切り替え、Bでは`git clone`で`main`を取得しました。
+続けてAの履歴を取り込むと、Bに`conf.d/tracking.local.toml`を用意しなくても、`ripgreprc`を復元できました。
 
-| Bで`main`を取得する方法 | 続けて`?ref=mise-history`を指定して`--adopt`を実行した結果 |
-| --- | --- |
-| `mise bootstrap --adopt`で取り込む | AとBの履歴に共通のコミットがなく、復元前に停止した |
-| `git clone`で取得する | `ripgreprc`だけを復元できた |
+では、先ほどのように`main`を取り込んでから追跡設定を追加する場合と、最初から`main`に書いておく場合で、復元の手順は変わるのでしょうか。
 
-`mise bootstrap --adopt`で`main`を取り込むと、miseはBにも`before bootstrap`というコミットを作りました。
-一方、`git clone`で`main`を取得した場合は、Bに`conf.d/tracking.local.toml`を用意しなくても、`ripgreprc`の中身はAと同じ`--smart-case`になりました。
+今度は一時ディレクトリを使い、AとBで同じ絶対パスを追跡するように設定しました。
+Bの設定と履歴がまだない状態から、次の3通りを試しました。
+いずれも最後に`?ref=mise-history`を指定して`mise bootstrap --adopt`を実行しています。
+
+| Bで`main`を取得する方法 | 追跡設定を用意するタイミング | 復元直前のBの履歴 | 復元結果 |
+| --- | --- | --- | --- |
+| `mise bootstrap --adopt` | 取得後に`conf.d/tracking.local.toml`に書く | なし | `ripgreprc`を復元 |
+| `mise bootstrap --adopt` | あらかじめ`main`に書く | `before bootstrap` | 終了コード1で停止 |
+| `git clone` | あらかじめ`main`に書く | なし | `ripgreprc`を復元 |
+
+`main`に追跡設定があると、`--adopt`で設定を取り込んだ時点で、miseはBに`before bootstrap`というコミットを作りました。
+このコミットとAの履歴には共通の祖先がないため、miseは`local and origin histories are unrelated`と表示して復元を中断しました。
+
+一方、本文の手順では、`main`を取り込んだ後にBで追跡設定を追加しています。
+この場合はBにまだ履歴がないので、`git clone`を使わずにAの履歴を取り込めました。
 bashとzshで結果は同じでした。
 
 :::

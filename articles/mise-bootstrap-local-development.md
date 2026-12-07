@@ -208,8 +208,37 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 
 まずは、先ほど用意したdotfilesリポジトリを`--from`で取り込みます。
 `--from-dir`でclone先を決め、リポジトリ内のどのディレクトリをmiseのグローバル設定にするかを[`--config-dir`](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/from-repository.md#L179-L225)で指定します。
-`DOTFILES_REPO`には自分のリポジトリのURLを指定します。
-今回は同じ構成のGitリポジトリを手元に用意し、URLの代わりにそのパスを指定しました。
+
+今回は`DOTFILES_REPO`に手元のGitリポジトリのパスを指定しました。
+すでにGitHubなどでdotfilesを管理している場合は、代わりにそのリポジトリのURLを指定してください。
+
+:::details Gitリポジトリを手元に用意する手順（bash・zsh共通）
+
+`dotfiles`というディレクトリがまだない場所で、次のコマンドを実行します。
+
+```bash
+DOTFILES_REPO="$PWD/dotfiles"
+git init -b main "$DOTFILES_REPO"
+mkdir -p "$DOTFILES_REPO/.config/mise" "$DOTFILES_REPO/.config/ripgrep"
+```
+
+先ほどの例に合わせて、`dotfiles`の中に次の3つのファイルを用意します。
+
+- `.config/mise/config.toml`：先ほどの`[tools]`と`[bootstrap.packages]`の例に、`[env]`と`[dotfiles.ripgrep]`の例を続けて書きます。
+- `.config/ripgrep/config`：`--smart-case`を1行だけ書きます。
+- `.zshrc`：配置先を指定しなかったファイルの扱いを確認するため、空のファイルを作ります。
+
+miseはこのリポジトリをcloneするので、用意したファイルをコミットしておきます。
+ここではGitのユーザー名とメールアドレスを今回のコミットにだけ指定します。
+
+```shell
+git -C "$DOTFILES_REPO" add .zshrc .config/mise/config.toml .config/ripgrep/config
+git -C "$DOTFILES_REPO" -c user.name=Example -c user.email=reader@example.invalid commit -m "Set up dotfiles"
+```
+
+同じシェルで次の手順に進めば、`DOTFILES_REPO`には今作ったリポジトリのパスが入っています。
+
+:::
 
 以下は、まだ`~/.dotfiles`がないMacで試す例です。
 先に、miseがどこにシンボリックリンクを作るか確認しておきます。
@@ -348,7 +377,11 @@ zshで`apply`を実行し、OpenSSLのインストールに同意すると、`/o
 
 ### `[tools]`と`brew:`でインストールしたコマンドの実行方法
 
-miseの[shims](https://github.com/jdx/mise/blob/v2026.11.16/docs/dev-tools/shims.md#L5-L12)は、コマンドを実行したディレクトリに応じて、`[tools]`で指定したバージョンの実行ファイルを呼び出します。
+たとえば、`[tools]`に書いたripgrepを`rg`で実行する方法には、[shimsと`mise activate`](https://github.com/jdx/mise/blob/v2026.11.16/docs/dev-tools/shims.md#L5-L20)があります。
+
+- shimsを使うと、`rg`という名前の小さな実行ファイル（shim）が、今いるディレクトリの設定に合ったripgrepを呼び出します。
+- [`mise activate`の出力をシェルで読み込む](https://github.com/jdx/mise/blob/v2026.11.16/docs/cli/activate.md#L12-L18)と、ディレクトリを移動するたびに、そのシェルの`PATH`や環境変数が切り替わります。
+
 一方、miseは`brew:`で入れたコマンドにはshimsを作りません。
 `/opt/homebrew/bin`にリンクを作るformulaなら、このディレクトリを`PATH`に加えるとコマンド名だけで実行できます。
 今回の[`openssl@3`は`/opt/homebrew/bin`にリンクを作らない](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md#L172-L176)ので、上の例では実行ファイルを直接指定しました。
@@ -868,8 +901,10 @@ bashとzshのどちらでも、出力は`rg`の1行だけでした。
 Brewfileから`brew "ripgrep"`を削除しても、Homebrewで入れたripgrepは残っています。
 `mise exec`で`rg`を実行するときだけ、miseで入れたripgrepを使うようになりました。
 
-今回のように一部のパッケージだけをmiseに移す場合、`mise bootstrap packages prune`を実行する必要はありません。
-**Brewfileに残したパッケージも削除候補に入ることがあります。**
+今回のようにHomebrewとmiseを併用するなら、`mise bootstrap packages prune`を使わずに運用できます。
+一部のパッケージを移すときにも、移した後でツールを更新するときにも、`prune`は必要ありません。
+
+**miseは削除候補を選ぶときにBrewfileを参照しません。**
 
 不要なパッケージを削除したいときは、まず`mise bootstrap packages prune --manager brew --dry-run`で削除候補を確認してください。
 使い続けたいパッケージが削除候補に含まれていたら、削除は見送ってください。
@@ -959,7 +994,14 @@ plutil -extract CFBundleShortVersionString raw /Applications/Firefox.app/Content
 ```
 
 Firefoxの実行ファイルのSHA-256も変わっていません。
-[mise 2026.11.16の実装](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/cask/mod.rs#L116-L155)では、インストール記録とcaskのバージョンが一致すると、本体のバージョンを比べる前に更新不要と判定する場合があります。
+
+なぜ、手元のFirefoxは161.0のままなのに、miseは更新不要と判定したのでしょうか。
+
+`adopt = true`でFirefoxを引き継ぐとき、miseは本体を置き換えずに、[caskの定義にあるバージョンをインストール記録に書き込みます](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/cask/state.rs#L743-L749)。
+今回のcaskは161.0.1だったので、引き継いだ直後から`status`には161.0.1と表示されました。
+
+[mise 2026.11.16の実装](https://github.com/jdx/mise/blob/v2026.11.16/crates/mise-system-packages/src/brew/cask/mod.rs#L113-L152)を確認すると、`upgrade`では本体のバージョンを調べる前に、インストール記録とcaskのバージョンを比較していました。
+今回はどちらも161.0.1だったため、miseはこの時点で`already up to date`と判定しました。
 
 では、Firefox自身の自動更新が働くと、`status`の表示も変わるのでしょうか。
 
