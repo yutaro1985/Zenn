@@ -61,7 +61,7 @@ formulaやcaskの更新には`mise bootstrap packages upgrade`を使います。
 ただし、Firefoxのように自動更新するアプリケーションが起動中の場合、miseはそのアプリケーションを置き換えません[^existing-cask]。
 Homebrewでインストールしたcaskの更新には、引き続きHomebrewを使います。
 また、手動で入れたFirefoxを`adopt = true`で引き継いだところ、本体は161.0でしたが、miseは更新不要と判定しました。
-前編の「引き継いだアプリケーションは`upgrade`で更新できるか」で、miseの表示と実際のバージョンを比較しています。
+前編の「自動更新するアプリケーションを新しく入れた場合と引き継いだ場合の違い」で、miseの表示と実際のバージョンを比較しています。
 
 では、Homebrewで入れたformulaは、miseで更新できるのでしょうか。
 
