@@ -26,7 +26,7 @@ miseのアップデートで、Homebrew本体を入れなくても、Homebrewの
 普段使っているMacの環境を変えずに試すため、Apple Silicon Mac上に検証用の仮想マシン（VM）を用意しました[^tested]。
 VMのOSはmacOS 26.6.2（arm64）です。
 OpenSSLとFirefoxのインストールはHomebrewを入れていないVMで試しました。
-Homebrewとの併用と、手動で入れたアプリケーションを引き継ぐ場合の比較には、Homebrew 7.0.12を入れたVMを使いました。
+Homebrewとの併用や、手動で入れたアプリケーションを引き継ぐ場合の比較には、Homebrew 7.0.12または7.0.19を入れたVMを使いました。
 Firefoxを引き継いだ後の更新については、Homebrewを入れていないVMでも確認しました。
 
 CLIのインストールやdotfilesの配置は、普段使っているMac（macOS 27.2.1、arm64）でも試しました。
@@ -119,6 +119,13 @@ mode = "symlink"
 variants = [{ default = true, target = "{{ xdg_config_home }}/ripgrep/config" }]
 ```
 
+配置先を固定するなら、`[dotfiles."~/.config/ripgrep/config"]`のようにパスを直接指定できます。
+この場合、`variants`は不要です。
+
+今回は`XDG_CONFIG_HOME`に合わせてリンクを作る場所を変えたいので、`[dotfiles.ripgrep]`と名前を付け、`variants`の`target`に配置先を書きました[^managed]。
+`variants`ではOSごとに配置先を変えられます。
+ここでは条件を付けずに同じ式を使うので、`default = true`を指定しています。
+
 `source`には、`config.toml`があるディレクトリから見た相対パスを指定します。
 リンク先の`.config/ripgrep/config`には`--smart-case`を1行だけ書いておきます。
 たとえば、この設定で小文字の`mise`を検索すると、大文字で始まる`Mise`も見つかります。
@@ -202,7 +209,6 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 
 グローバル設定を`--adopt`で取り込むときは、まだ存在しないパスか、空のディレクトリをclone先に指定します。
 すでにGitの作業ツリーがある場合でも、originが同じなら、そのまま使えます。
-今回は普段の設定に影響が出ないように、clone先と設定ファイルの配置先を一時ディレクトリにしました。
 
 ### dotfilesリポジトリから設定を取り込む
 
@@ -211,6 +217,15 @@ dotfilesリポジトリの一部をmiseのグローバル設定として使う�
 
 今回は`DOTFILES_REPO`に手元のGitリポジトリのパスを指定しました。
 すでにGitHubなどでdotfilesを管理している場合は、代わりにそのリポジトリのURLを指定してください。
+
+:::message
+
+この節では、新しいMacの`~/.dotfiles`にリポジトリをcloneし、miseとripgrepの設定用にシンボリックリンクを作ります。
+普段のMacで配置だけを試す場合は、後述の「macOSで検証環境を用意する手順」を参照し、`start_lab`でシェルを起動してください。
+そのシェルで次の手順に沿ってリポジトリを用意します。
+`~`は普段のホームディレクトリを指すので、`--from-dir ~/.dotfiles`の代わりに`--from-dir "$LAB/.dotfiles"`を指定してください。
+
+:::
 
 :::details Gitリポジトリを手元に用意する手順（bash・zsh共通）
 
@@ -264,6 +279,7 @@ VMで`MISE_CONFIG_DIR`と`XDG_CONFIG_HOME`を指定した場合と指定しな�
 また、`$MISE_CONFIG_DIR`にすでに`config.toml`がある状態でも試しました。
 miseはリポジトリをcloneした後、既存の設定を上書きせずに終了コード1で止まりました。
 
+パッケージはインストール前に内容を確認したいので、まずは`--only dotfiles`で設定ファイルだけを配置します。
 以下は、miseの設定ディレクトリが存在しないか空で、ripgrepの設定ファイルの配置先にもファイルやリンクがない場合の例です。
 
 ```bash
@@ -282,6 +298,9 @@ cat "$config_dir/ripgrep/config"
 
 一方、同じリポジトリにある`.zshrc`は`[dotfiles]`に書いていないため、miseはホームディレクトリに配置しませんでした。
 
+検証用のシェルで試していた場合は、ここで`exit`を実行してください。
+次の手順で使う`/opt/homebrew`や`/Applications`は、検証用のシェルでも普段のMacと共通です。
+
 ### Homebrewを入れずにパッケージをインストールする
 
 グローバル設定がこのリポジトリを指していれば、パッケージを入れるときにclone先へ移動する必要はありません。
@@ -294,7 +313,6 @@ mise bootstrap packages status
 mise bootstrap packages apply --dry-run
 ```
 
-`--only dotfiles`を指定した段階では、miseはまだパッケージをインストールしません。
 VMで`status`を実行すると、OpenSSLとFirefoxはどちらも`missing`と表示されました。
 `apply --dry-run`の出力からは、miseが`/opt/homebrew`を作成し、OpenSSLの依存パッケージの`ca-certificates`もインストールすることが分かりました。
 Firefoxのインストール先もこの時点で確認できます。
@@ -500,6 +518,12 @@ miseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.
 そこで、シェルを切り替える前に`mise which jq`でjqの実行ファイルを調べ、そのファイルに直接リンクを張ります。
 miseでjqを管理していない場合は、`/usr/bin/which jq`の結果を使います。
 
+Gitも同様に、シェルを切り替える前に実行ファイルの場所を調べ、検証用の`bin`にリンクを張ります。
+`env -i`で`PATH`を指定し直すと、別途用意したGitの代わりに`/usr/bin/git`が使われてしまうためです。
+VMでGitHub Desktop配布のGit 2.56.1を使い、bashとzshで確認しました。
+この配布版では、Gitのテンプレートが見つからないという警告が出ました。
+どちらのシェルでも、`git init`、ローカルリポジトリのclone、`mise bootstrap --adopt`は成功しました。
+
 ```bash
 start_lab() (
     set -e
@@ -508,6 +532,8 @@ start_lab() (
     ln -s "$(/usr/bin/which mise)" "$lab/bin/mise"
     jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq)
     ln -s "$jq_bin" "$lab/bin/jq"
+    git_bin=$(mise which git 2>/dev/null || /usr/bin/which git)
+    ln -s "$git_bin" "$lab/bin/git"
     cd "$lab"
     exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
@@ -752,12 +778,19 @@ bashとzshをそれぞれ対話シェルとして新しく起動し、`mise doct
 一方、`mode = "track"`を指定すると、今使っているファイルをそのままの場所で編集し、変更履歴を残せます。
 履歴の保存方法は後編で紹介します。
 
-では、`.zshrc`全体をコピーする場合と、手元の`.zshrc`の履歴だけを管理する場合とで、`[bootstrap.mise_shell_activate]`による追記に違いはあるのでしょうか。
-VMで`zsh = true`のまま、`mise bootstrap --only dotfiles,mise-shell-activate`を実行して比べました。
+では、`.zshrc`を`[dotfiles]`に登録していると、miseは起動設定をどこに追記するのでしょうか。
 
-- `mode = "copy"`でファイル全体を配置すると、`~/.zshrc`の内容はコピー元と同じで、追記はありませんでした。
-- `mode = "track"`の場合は、miseが起動設定に従って元のファイルに`eval "$(mise activate zsh)"`を追記しました。
-  もう一度実行しても、この行は増えませんでした。
+VMのmise 2026.11.14で`zsh = true`を指定し、`mise bootstrap --only dotfiles,mise-shell-activate`を実行しました。
+`.zshrc`の管理方法を変えて、`eval "$(mise activate zsh)"`を追記するかどうかを比べました。
+
+| `.zshrc`の管理方法 | 実行後の`~/.zshrc` |
+| --- | --- |
+| `mode = "copy"` | コピー元と同じ内容で、追記はなかった |
+| `mode = "symlink"` | リンク先のファイルに追記はなかった |
+| `mode = "track"` | 手元のファイルに起動設定が1回だけ加わった |
+
+`symlink`の場合は、VMのbashで同じコマンドをもう一度実行してもリンク先のファイルのSHA-256は変わりませんでした。
+`[dotfiles]`に登録していない`~/.zprofile`には、shimsを使うための設定が入りました。
 
 `.zshrc`全体を[dotfilesで配置する場合](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/shell.md#L150-L177)は、必要な起動設定もリポジトリ側の`.zshrc`に書いておきます。
 
@@ -923,7 +956,24 @@ Homebrewでインストールしたパッケージをmiseで管理したい場�
 ripgrepのように`[tools]`へ移すCLIを除き、Mac全体で引き続き使うものだけを`brew:`に残します。
 
 miseの`import`ではcaskを取り込めません。
-Homebrewで入れたcaskを`brew-cask:`に書いても、更新や削除には引き続きHomebrewを使います。
+`brew-cask:`に書いたうえで、手動で入れたアプリケーションを引き継ぐための`adopt = true`を指定すると、Homebrewで入れたcaskもmiseで管理できるのでしょうか。
+
+検証用のVMで、Homebrew 7.0.19を使ってKeePassXCをインストールしました。
+次の設定で、VMのbashからmise 2026.11.16の`apply`と`upgrade`を順に実行しました。
+
+```toml
+[bootstrap.packages]
+"brew-cask:keepassxc" = { adopt = true }
+```
+
+`mise bootstrap packages status --json`で確認すると、実行前後で`managed_by`は`homebrew`のままでした。
+KeePassXCの実行ファイルのSHA-256も変わりませんでした。
+
+さらに、設定からKeePassXCを外し、`mise bootstrap packages prune --manager brew-cask --dry-run`で削除候補を確認しました。
+KeePassXCの行には`skipped: Homebrew owns this cask`と表示されました。
+
+このように、`adopt = true`を指定しても、[Homebrewで入れたcask](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L186-L197)の管理元は変わりません。
+更新や削除には引き続きHomebrewを使います。
 同じMacで更新や削除もmiseで行いたい場合は、必要なデータをバックアップしてから、対象のcaskをHomebrewで個別に削除します。
 その後、`mise bootstrap packages apply brew-cask:firefox`のように、対象を指定してmiseで入れ直します。
 
@@ -1016,6 +1066,38 @@ miseのインストール記録（`.mise-cask.toml`）のSHA-256も変わって�
 [自動更新するアプリケーションでは、miseが記録したバージョンと本体のバージョンは必ずしも一致しません](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L139-L153)。
 実際にどのバージョンを使っているか知りたいときは、アプリケーション側で確認してください。
 
+:::details Firefoxのバージョン指定（2台のVMでの比較）
+
+同じ設定を使えば、複数のMacでFirefox本体のバージョンもそろうのでしょうか。
+Homebrew 7.0.19が入ったVMを2台用意し、それぞれ異なるバージョンのFirefoxを手動で入れました。
+どちらのVMでもFirefoxを起動せずに、mise 2026.11.16で`adopt = true`を指定して引き継ぎました。
+その後、bashで`mise bootstrap packages apply --update`と`mise bootstrap packages upgrade`を順に実行しました。
+
+| 検証環境 | 引き継ぐ前のFirefox | 実行後の`status`の表示 | 実行後のFirefox（`Info.plist`） |
+| --- | --- | --- | --- |
+| VM A | 161.0 | 161.0.1 | 161.0 |
+| VM B | 161.0.1 | 161.0.1 | 161.0.1 |
+
+どちらのVMでも、引き継いだ直後と比べて`.mise-cask.toml`のSHA-256は変わりませんでした。
+`apply --update`や`upgrade`を実行しても、VM Aのインストール記録は本体のバージョンに書き換わりませんでした。
+
+では、両方のMacで使いたいバージョンを設定に書いたらどうでしょうか。
+
+```toml
+[bootstrap.packages]
+"brew-cask:firefox" = { version = "161.0", adopt = true }
+```
+
+どちらのVMでも`status`には`version mismatch`と表示されました。
+本体がすでに161.0のVM Aでも同じです。
+`apply`と`upgrade`は警告を出して処理をスキップしました。
+Firefox本体とインストール記録に変更はありませんでした。
+
+[このバージョンのmiseでは、caskのバージョンを指定してインストールできません](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#L63-L67)。
+複数のMacで同じバージョンのFirefoxを使いたい場合は、各MacでFirefoxの更新機能を使い、本体のバージョンを確認してください。
+
+:::
+
 ### 設定ファイルは引き続きchezmoiで管理する
 
 ripgrep本体をmiseで管理するようになっても、設定ファイルの`~/.config/ripgrep/config`は引き続きchezmoiで管理できます。
@@ -1050,7 +1132,7 @@ Apple Silicon Macで必要なパッケージがmiseの対応範囲に収まれ�
 [^mac-native]: mise 2026.11.16の[Homebrew formulae](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew.md)と[Bootstrap packages](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/index.md)。
 [^existing-cask]: mise 2026.11.16の[インストール済みのアプリケーションを引き継ぐ条件](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#adopt-an-existing-app)と[Homebrewで入れたcaskの扱い](https://github.com/jdx/mise/blob/v2026.11.16/docs/bootstrap/packages/brew-cask.md#casks-installed-by-homebrew)。
 [^from]: [Bootstrap from a repository（mise 2026.11.14）](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/from-repository.md)
-[^managed]: [Managed dotfiles: target variants](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/managed.md#L638)
+[^managed]: [Managed dotfiles: Different targets on different machines](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/managed.md#L603-L646)
 [^rg]: [ripgrep User Guide: Configuration file](https://github.com/BurntSushi/ripgrep/blob/16.0.0/GUIDE.md#configuration-file)
 [^plan]: [Bootstrap: Preview and inspect](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap.md#L219-L239)
 [^shell]: [Shell activation and login shell](https://github.com/jdx/mise/blob/v2026.11.14/docs/bootstrap/shell.md)

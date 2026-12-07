@@ -231,6 +231,9 @@ miseの[shim](https://github.com/jdx/mise/blob/v2026.11.14/docs/dev-tools/shims.
 そこで、シェルを切り替える前に`mise which jq`でjqの実行ファイルを調べ、そのファイルに直接リンクを張ります。
 miseでjqを管理していない場合は、`/usr/bin/which jq`の結果を使います。
 
+Gitも同様に、シェルを切り替える前に実行ファイルの場所を調べ、検証用の`bin`にリンクを張ります。
+`env -i`で`PATH`を指定し直すと、別途用意したGitの代わりに`/usr/bin/git`が使われてしまうためです。
+
 ```bash
 start_lab() (
     set -e
@@ -239,6 +242,8 @@ start_lab() (
     ln -s "$(/usr/bin/which mise)" "$lab/bin/mise"
     jq_bin=$(mise which jq 2>/dev/null || /usr/bin/which jq)
     ln -s "$jq_bin" "$lab/bin/jq"
+    git_bin=$(mise which git 2>/dev/null || /usr/bin/which git)
+    ln -s "$git_bin" "$lab/bin/git"
     cd "$lab"
     exec env -i LAB="$lab" PATH="$lab/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         XDG_CONFIG_HOME="$lab/new/config" XDG_DATA_HOME="$lab/new/data" \
@@ -442,8 +447,9 @@ echo "$?"
 ### 変更内容を確認してコピー先に反映する
 
 Gitの更新は済んでいましたが、miseはその後のファイルのコピーで処理を中断していました。
-この例では、上書き前の内容を復元できる履歴がありません。
-そのためmiseは上書きしてよいか確認しますが、今回は標準入力を`/dev/null`につないでいるので、確認に答えられません。
+設定リポジトリの履歴にはコピー元の変更が残りますが、今回はコピー先のファイルをmiseで追跡していません。
+このまま上書きすると、コピー先で編集した内容をmiseで元に戻せないため、上書きするかどうかの確認が入ります。
+今回は標準入力を`/dev/null`につないでいるので、その確認に答えられません。
 
 そこで、まずはコピー先のファイルと更新後の設定を比べます。
 
@@ -490,9 +496,22 @@ Gitの更新後も検索結果が変わらないときは、`mise dotfiles diff`
 mise bootstrap --update --only dotfiles --yes </dev/null
 ```
 
-bashとzshのどちらでも、`--yes`を付けずに実行すると、先ほどと同じく終了コード`1`で止まりました。
-コピー先には`--smart-case`だけが残っていました。
-一方、`--yes`を付けるとコマンドは終了コード`0`で完了し、コピー先にも`--line-number`が加わりました。
+bashとzshのどちらでも、`--yes`を付けると終了コードは`0`で、コピー先にも`--line-number`が加わりました。
+付けなければ終了コードは`1`で、コピー先には`--smart-case`だけが残りました。
+
+では、コピー先のファイルもmiseで追跡していれば、`--yes`を付けなくても上書きできるのでしょうか。
+
+別の一時ディレクトリを用意し、コピー先を`$XDG_CONFIG_HOME/mise/test-out/ripgrep/config`に変えて試しました。
+コピー元はどちらもGitで管理し、追跡する場合だけ、コピー先の親ディレクトリに`mode = "track"`を指定しました。
+`mise dotfiles files`でコピー先の追跡状況を確認し、先ほどと同じく標準入力を`/dev/null`につないで実行しました。
+
+| コピー先の追跡状況 | `--yes`なし | `--yes`あり |
+| --- | --- | --- |
+| `untracked`（追跡しない） | 終了コード1。上書きせず | 終了コード0。上書きした |
+| `tracked`（追跡する） | 終了コード0。上書きした | 終了コード0。上書きした |
+
+bashとzshで結果は同じでした。
+コピー元と内容が違っていても、[miseがコピー先を追跡している場合](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/managed.md#L190-L195)は、`--yes`なしで上書きできました。
 
 ただし、`--only dotfiles`を指定しても、上書きするファイルを個別に選ぶことはできません。
 差分を見てから1ファイルだけ上書きしたいときは、先ほどのように`mise dotfiles apply --yes`にファイル名を指定します。
@@ -530,7 +549,7 @@ untracked
 
 `status`には`applied`と表示されているので、ファイルは設定どおりに配置できています。
 ところが、`files`で変更履歴の追跡状況を確認すると、同じファイルが`untracked`になっています。
-`mode = "copy"`で配置したファイルを直接編集しても、miseは変更をコピー元に書き戻したり、編集履歴を残したりしません。
+`mode = "copy"`だけでは、コピー先を直接編集しても、miseは変更をコピー元に書き戻したり、編集履歴を残したりしません。
 
 どちらのMacでも設定ファイルを直接編集したい場合は、`mode = "track"`で変更履歴を残せます。
 
@@ -666,18 +685,41 @@ mise dotfiles save "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 ```
 
 先にAの変更を履歴用のリポジトリへ送ってから、Bで同期します。
+Bでは、`sync`と`pull`の出力を別々に保存し、それぞれの終了コードを確認します。
 
-```shell
+```bash
 use_machine hist-a
 mise dotfiles sync
 use_machine hist-b
-mise dotfiles sync
-mise dotfiles pull
+mise dotfiles sync >"$LAB/sync.log" 2>&1
+echo "$?"
+mise dotfiles pull >"$LAB/pull.log" 2>&1
+echo "$?"
 ```
 
-Bで`sync`を実行すると競合の警告が1件出ましたが、終了コードは`0`でした。
-続く`pull`は終了コード`1`で止まり、Bのファイルには`--hidden`が残っていました。
-`sync`で履歴を同期しただけでは、Aの変更はBのファイルに反映されません。
+```text
+0
+1
+```
+
+`sync`の終了コードは`0`でしたが、続く`pull`は`1`で止まりました。
+それぞれのログから、競合を知らせる行を抜き出します。
+
+```shell
+sed -n '/^mise WARN .*conflict/p' "$LAB/sync.log"
+sed -n '/^mise ERROR sync paused:/p' "$LAB/pull.log"
+```
+
+```text
+mise WARN  history: 1 conflict(s) need a decision; `mise dot status` lists them
+mise ERROR sync paused: resolve all 1 conflict(s) before sharing resumes; `mise dot pull --take-remote-all` chooses the repository's version for every conflict at once, and `mise dot status` says whether any path still needs a different fix
+```
+
+`sync`の警告には`1 conflict(s) need a decision`、`pull`のエラーには`sync paused`とあります。
+履歴を同期できても競合は解消していないので、Bのファイルには`--hidden`が残っていました。
+
+エラーにある`--take-remote-all`を使うと、競合したファイルすべてにリモートの変更を反映します。
+今回は差分を確認してから、対象のファイルを指定して反映します。
 
 ### 変更が競合したファイルの差分を確認する
 
@@ -713,11 +755,10 @@ cat "$XDG_CONFIG_HOME/mise/files/ripgreprc"
 
 ### 応用：設定と履歴を同じGitリポジトリで管理する
 
-設定と履歴をまとめる必要がなければ、[履歴用に空の非公開リポジトリを用意するほうが簡単です](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L383-L385)。
-先ほどの手順なら、履歴を初めて送るときにGitでブランチを作る必要がありません。
-設定用のリポジトリを公開している場合も、履歴だけを非公開にできます。
+新しいMacでのセットアップは、ここまでの例のように[履歴用に空の非公開リポジトリを用意する](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L383-L385)ほうが簡単です。
+履歴を初めて送るときにGitでブランチを作る必要がなく、設定用のリポジトリを公開していても履歴は非公開にできます。
 
-リポジトリを増やしたくない場合は、[設定と履歴を別々のブランチで管理できます](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)。
+一方、リポジトリを増やしたくない場合は、[設定と履歴を別々のブランチで管理できます](https://github.com/jdx/mise/blob/v2026.11.14/docs/dotfiles/sync.md#L346-L385)。
 ここからは、mise 2026.11.14を使ってbashとzshで試した例を紹介します。
 
 | 管理するもの | リモートのブランチ | 検証環境での保存先 |
@@ -883,9 +924,9 @@ Bの設定と履歴がまだない状態から、次の3通りを試しました
 `main`に追跡設定があると、`--adopt`で設定を取り込んだ時点で、miseはBに`before bootstrap`というコミットを作りました。
 このコミットとAの履歴には共通の祖先がないため、miseは`local and origin histories are unrelated`と表示して復元を中断しました。
 
-一方、本文の手順では、`main`を取り込んだ後にBで追跡設定を追加しています。
-この場合はBにまだ履歴がないので、`git clone`を使わずにAの履歴を取り込めました。
-bashとzshで結果は同じでした。
+追跡設定も`main`で共有するなら、新しいMacでは先に`git clone`で`main`を取得し、履歴の取り込みにだけ`--adopt`を使います。
+一方、本文のように追跡設定をMacごとに用意するなら、`--adopt`で`main`を取り込んだ後に追跡設定を追加します。
+どちらの手順でも、bashとzshで`ripgreprc`を復元できました。
 
 :::
 
